@@ -237,6 +237,85 @@ A `grpc` force model given an `hdb` or `raodb` file receives `ResultsFromPotenti
 
 States in every proto message follow the xdyn state vector: x, y, z in NED, u to r in body axes, quaternion from NED to body.
 
+## Physical checks of a database in xdyn's frame
+
+A database read the way xdyn reads it must meet a few limits that hold whatever code produced it. `check_hydrodb_physics.py` turns an HDB or PRECAL\_R file into xdyn's body frame (R\_X(π), μ = −β) and checks them:
+
+```bash
+uv run --script validation/conventions/check_hydrodb_physics.py test_data/tutorials/big.hdb
+```
+
+It exits with 1 on a failure. WARN marks limits that good data can miss, such as Haskind at periods too short for the mesh. `--length`, `--depth`, `--rho`, `--g` and `--kl-max` override the defaults: L from √(12 C55/C33), deep water, 1025 kg/m³, 9.81 m/s², kL ≤ 0.1.
+
+Every value below is in xdyn's body frame (x forward, y starboard, z down), per metre of wave amplitude. Phases are φ in |R| a sin(k·x − ωt + θ − φ), so the upward elevation η has φ = 0. μ = γ − ψ is measured from x toward starboard; k = ω²/g in deep water.
+
+### Long waves, ω → 0
+
+These need a period with kL ≪ 1 (the script uses kL ≤ 0.1), and a freely floating body. In a long wave the hull rises and tilts with the surface, and the loads are hydrostatic.
+
+| Quantity | Modulus | Phase φ | Why | Check |
+| --- | --- | --- | --- | --- |
+| Froude-Krylov Z | C33 = ρ g Awp | 180° | the wave lifts the hull like a sinkage −η | L1 |
+| Froude-Krylov M | \|C53\| (+ C55 k) | 180° if C53 > 0 | the same lift acting at the centre of flotation | L2 |
+| Froude-Krylov X | m g k \|cos μ\| | +90° if cos μ > 0, else −90° | −ρ g ∇ ∂η/∂x on the displaced volume | L3 |
+| Froude-Krylov Y | m g k \|sin μ\| | +90° if sin μ > 0, else −90° | −ρ g ∇ ∂η/∂y | L3 |
+| Diffraction Z | → 0 against Froude-Krylov Z | | ω² A33 ≪ C33 | L4 |
+| Diffraction X, Y | \|ω² (A ξ)\_i\| | that of −ω² (A ξ)\_i | added-mass reaction to the fluid's acceleration | L5 |
+| Surge motion | \|cos μ\| | −90° if cos μ > 0 | the hull follows the orbital motion | L6 |
+| Sway motion | \|sin μ\| | −90° if sin μ > 0 | as surge | L6 |
+| Heave motion | 1 | 180° | z down follows −η | L6 |
+| Roll motion | k \|sin μ\| rad/m | +90° if sin μ > 0 | φ = −∂η/∂y, starboard down | L6 |
+| Pitch motion | k \|cos μ\| rad/m | −90° if cos μ > 0 | θ = ∂η/∂x, bow up | L6 |
+| Damping B\_ii | → 0 | | no wave is radiated | R9 |
+
+ξ = (i cos μ, i sin μ, −1, −i k sin μ, i k cos μ, 0) is the long-wave motion above, written as complex amplitudes c = \|R\| e^(−iφ). Surge diffraction is not A11/m times the Froude-Krylov force: A13 times the vertical acceleration is as large, and it moves the phase by about 55° on big.hdb.
+
+### Short waves, ω → ∞
+
+| Quantity | Limit | Check |
+| --- | --- | --- |
+| A(ω) | → A∞ (PRECAL\_R only; an HDB holds no A∞), symmetric, positive diagonal, same units as A(ω) | I1, I2, I3, I6 |
+| B(ω) | → 0 | I4 |
+| Froude-Krylov, diffraction, excitation | → 0 | I5 |
+| Mean drift | along the propagation, F\_x cos μ + F\_y sin μ ≥ 0 | D1 |
+
+### At every frequency
+
+| Relation | Check |
+| --- | --- |
+| A and B symmetric (zero speed only) | R1, R2 |
+| B\_ii ≥ 0 and B positive semi-definite (the hull cannot gain energy) | R3, R4 |
+| A11, A22, A44, A66 > 0 | R5 |
+| Hull symmetric about xz: no coupling between (X, Z, M) and (Y, K, N) | R6 |
+| Excitation = Froude-Krylov + diffraction | E1 |
+| Haskind, deep water: B\_jj = ω³/(4π ρ g³) ∫₀^2π \|F\_j(β)\|² dβ | H1 |
+
+Haskind ties the excitation modulus to the damping without any phase or frame convention, so it catches a scale error in either. The script needs headings 0 to 180° and doubles the integral by symmetry.
+
+### Positions to compare with the hull drawing
+
+| Quantity | xdyn formula | Check |
+| --- | --- | --- |
+| Centre of gravity | x = M26/m, y = M34/m, z = M15/m | G3 |
+| Centre of flotation | x = −C35/C33, y = C34/C33 | G5 |
+| Metacentric heights | GM\_T = C44/(m g), GM\_L = C55/(m g) | G8 |
+| Centre of the sway added mass | x = A26/A22, z = −A24/A22 | R7 |
+| Centre of the heave added mass | x = −A35/A33 | R8 |
+
+A sign error between frames moves these points to the wrong side: a z above the waterline, or the centre of flotation and the heave added mass on opposite sides of midship.
+
+### Results on the repository's databases
+
+| File | Long waves | Result |
+| --- | --- | --- |
+| `test_data/tutorials/big.hdb` | T = 125 s, kL = 0.03 | every limit met within 0.3 % (5 % for FK M); Haskind within 2 % for T ≥ 5.3 s and 10 % for T ≥ 4.9 s, off at 3.5 to 4.7 s |
+| `test_data/tutorials/test_ship.hdb` | T = 125 s, kL = 0.03 | every modulus right, every phase wrong (12 failures): the file's phase is −φ − 90° |
+| `test_data/hdb/*.hdb`, `validation/test_ship.hdb` | none, kL ≥ 0.11 | radiation and drift checks pass; long-wave limits not checked |
+| `test_data/tutorials/ONRT_SIMMAN.raodb.ini` | none, kL = 2 | radiation, A∞, excitation sum and drift pass; long-wave limits not checked |
+| `test_data/precal/precal_with_si_unit.raodb.ini` | none | I6 warns: the fixture relabels kN values as N, so A(ω) is 1000 times smaller than A∞ |
+
+`test_data/tutorials/test_ship.hdb` stores φ\_file = −φ − 90°, that is F = \|R\| a cos(ωt − k·x − θ − φ\_file), while xdyn reads sin(k·x − ωt + θ − φ). Its moduli and its frame are right. Tutorials 7, 8 and 9 and many unit tests read it; tutorial 8 takes its diffraction table, so that force has the wrong phase. big.hdb, for a ship of the same size, follows xdyn's convention.
+
 ## Summary and pitfalls
 
 Only data from AQUA+/PRECAL\_R databases, and YAML matrices marked `convention z down: false`, need a frame change; everything else is z down from the start.
@@ -274,4 +353,4 @@ Only data from AQUA+/PRECAL\_R databases, and YAML matrices marked `convention z
 ### Open questions
 
 - Radiation uses the body-origin velocities while applying its wrench at H; if H is not the origin, the velocities should be transported to H.
-- In `test_ship.hdb` the beam-sea heave FK phase is about −π/2 at every period, where a long wave should give about 0.
+- `test_data/tutorials/test_ship.hdb` follows another phase convention (see Physical checks of a database): fix the file, or keep it as a fixture and say so.

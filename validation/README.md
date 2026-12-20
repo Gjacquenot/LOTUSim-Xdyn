@@ -12,4 +12,6 @@ Simulations of one test ship, Anthineas, to compare against its 1/11-scale tank 
 
 Every case reads the hull in `test_ship.stl`. `test_ship.hdb` is the ship's hydrodynamic database from AQUA+, kept as the reference for its coefficients; no case reads it.
 
+[`conventions/`](conventions/) is separate from these cases. It documents xdyn's seakeeping frames and conversions in [`seakeeping_conventions.md`](conventions/seakeeping_conventions.md). It also holds two scripts: `check_seakeeping_conventions.py` checks the formulas with sympy, and `check_hydrodb_physics.py` checks an HDB or PRECAL\_R file against its physical limits in xdyn's frame.
+
 To run a case, enter its folder, where `simu.sh` or `simu.bat` holds its xdyn commands.
