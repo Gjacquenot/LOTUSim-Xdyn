@@ -584,7 +584,7 @@ void py_add_module_xdyn_env_wave(py::module& m_env)
     py::class_<WaveDirectionalSpreading>(m_env, "WaveDirectionalSpreading")
         // .def(py::init<>())
         // .def(py::init<const double /*psi0*/>(), py::arg("psi"),
-        //     "Primary wave direction (NED, ""coming from"") in radians"
+        //     "Primary wave direction (NED, going to) in radians"
         //     )
         ;
 
@@ -622,9 +622,7 @@ void py_add_module_xdyn_env_wave(py::module& m_env)
         .def(
             py::init<const double /*psi0*/>(),
             py::arg("psi0"),
-            "Constructor with psi0 Primary wave direction (NED, "
-            "coming from"
-            ") in radians")
+            "Constructor with psi0 Primary wave direction (NED, going to) in radians")
         .def(py::self + py::self)
         .def(
             "__call__",
