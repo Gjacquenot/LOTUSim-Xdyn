@@ -456,44 +456,59 @@ def check_D1_forward_speed():
     return Ls_code
 
 
+def code_kernel_correction():
+    """Matrix L such that RadiationDampingForceModel::get_K returns Kb + Ka.L."""
+    txt = source("xdyn/force_models/RadiationDampingForceModel.cpp")
+    if txt is None:
+        return None
+    body = txt[txt.find("get_K(const size_t i") : txt.find("get_Ls(")]
+    ubar = {"0": U, "1": Vv}
+    L = sp.zeros(6)
+    for col, line in zip(
+        (3, 4, 5),
+        re.findall(
+            r"return Kb\[i\]\[j\]((?: [+-] Ubar\[\d\] \* Ka\[i\]\[\d\])+);", body
+        ),
+    ):
+        for sgn, u, kk in re.findall(r"([+-]) Ubar\[(\d)\] \* Ka\[i\]\[(\d)\]", line):
+            L[int(kk), col] += (1 if sgn == "+" else -1) * ubar[u]
+    return L
+
+
 def check_D2_time_domain(Ls):
     """Equivalent frequency-domain damping of the code's time-domain force.
 
-    Code: F = -A xdd - int K x_d + A Ls x_d, with K = Kb + Ka Ls (get_K), where
+    Code: F = -A xdd - int K x_d + A Ls x_d, with K = Kb + Ka L (get_K), where
     Kb, Ka are the cos transforms of B0(w) and Ma0(w) - A. By Ogilvie, a kernel
     K contributes int K cos = (its B) to the damping, so the code's damping is
-    B0 + (Ma0 - A) Ls - A Ls. Expected: B(w, Vs) = B0 - Ma0 Ls.
+    B0 + (Ma0 - A) L - A Ls. Expected: B(w, Vs) = B0 - Ma0 Ls, i.e. L = -Ls.
     """
     Ma0 = sp.Matrix(6, 6, lambda i, j: sp.Symbol(f"Ma{i + 1}{j + 1}"))
     A = sp.Matrix(6, 6, lambda i, j: sp.Symbol(f"Ainf{i + 1}{j + 1}"))
     B0 = Bm
     expected = B0 - Ma0 * Ls
-    for name, K_corr in (
-        ("code: K = Kb + Ka.Ls (get_K)", +1),
-        ("reference: K = Kb - Ka.Ls (get_K's header comment, doc)", -1),
-    ):
-        damping = B0 + K_corr * (Ma0 - A) * Ls - A * Ls
-        diff = sp.simplify(damping - expected)
-        ok = is_zero(diff)
-        report(
-            f"D2 {name}: equivalent damping equals B0 - Ma0.Ls",
-            ok,
-            ""
-            if ok
-            else "Frequency-domain damping differs from B0 - Ma0 Ls by\n"
-            f"  2 (Ma0(w) - A_inf) Ls, e.g. column 5: {sp.factor(diff[2, 4])}\n"
-            "It is right only as w -> infinity. get_K adds Ka.Ls while its own\n"
-            "header comment, the doc and the instantaneous A.Ls term subtract it.",
-        )
+    L = code_kernel_correction()
+    if L is None:
+        report("D2 code: radiation kernel with forward speed", None, "source not found")
+        return
+    diff = sp.simplify(B0 + (Ma0 - A) * L - A * Ls - expected)
+    ok = is_zero(diff)
+    report(
+        "D2 code: get_K and the A.Ls term give the damping B0 - Ma0.Ls",
+        ok,
+        "get_K's kernel is Kb - Ka.Ls, consistent with the instantaneous A.Ls term."
+        if ok
+        else "Frequency-domain damping differs from B0 - Ma0 Ls, e.g. column 5:\n"
+        f"  {sp.factor(diff[2, 4])}\n"
+        "The kernel correction and the instantaneous A.Ls term use opposite signs.",
+    )
 
 
 def check_D3_precal_unconverted():
-    """PRECAL_R: A_inf converted to z down, A(w) and B(w) not."""
+    """PRECAL_R: A(w), B(w) must be converted to z down like A_inf."""
     Aup = sp.Matrix(6, 6, lambda i, j: sp.Symbol(f"a{i + 1}{j + 1}"))
     A_inf_xdyn = S6.T * Aup * S6
-    Ka_at_inf = (
-        Aup - A_inf_xdyn
-    )  # Ma(w -> inf) - A as RadiationDampingForceModel builds it
+    Ka_at_inf = Aup - A_inf_xdyn  # Ma(w -> inf) - A if A(w) stays z up
     nonzero = sorted(
         (i + 1, j + 1)
         for i in range(6)
@@ -501,19 +516,22 @@ def check_D3_precal_unconverted():
         if not is_zero(Ka_at_inf[i, j])
     )
     txt = source("xdyn/hydro_db/PrecalParser.cpp")
-    unconverted = None
-    if txt is not None:
-        body = txt[
-            txt.find("PrecalParser::extract_matrix_coeff") : txt.find(
-                "PrecalParser::get_radiation_damping_coeff"
-            )
-        ]
-        unconverted = "convert" not in body
+    if txt is None:
+        report("D3 code: PRECAL_R A(w), B(w) frame", None, "source not found")
+        return
+    body = txt[
+        txt.find("PrecalParser::get_added_mass_coeff") : txt.find(
+            "PrecalParser::get_wave_drift_tables"
+        )
+    ]
+    converted = "z_up_to_z_down_sign" in body or "convert" in body
     report(
         "D3 code: PRECAL_R A(w), B(w) expressed in the same frame as A_inf",
-        False if unconverted else (None if unconverted is None else True),
-        "PrecalParser::get_added_mass converts A_inf to z down, but\n"
-        "get_added_mass_coeff / get_radiation_damping_coeff (extract_matrix_coeff) do not.\n"
+        converted,
+        "get_added_mass_coeff and get_radiation_damping_coeff apply the z-down signs."
+        if converted
+        else "PrecalParser::get_added_mass converts A_inf to z down, but\n"
+        "get_added_mass_coeff / get_radiation_damping_coeff do not.\n"
         "Ka = K(Ma(w) - A_inf) then does not vanish at high frequency for\n"
         f"  {nonzero[:8]} ...\n"
         "and the coupling terms B12, B13, B15, B16, B24, B34, B45, B46 (e.g. sway-roll)\n"
