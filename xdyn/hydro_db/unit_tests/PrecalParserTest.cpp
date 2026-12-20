@@ -303,19 +303,34 @@ TEST_F(PrecalParserTest, can_get_added_mass_coefficients_for_each_frequency_with
     ASSERT_DOUBLE_EQ(0.114148E+03, A_11.at(6));
 }
 
+TEST_F(
+    PrecalParserTest,
+    added_mass_coefficients_are_in_the_same_frame_as_the_infinite_frequency_one)
+{
+    const auto precal =
+        PrecalParser::from_string(test_data::read("tutorials/ONRT_SIMMAN.raodb.ini"));
+    // A13 is 0.226E+06 at infinite frequency and 0.240896E+03 kN.s2/m at the highest frequency
+    // in the file, both with z up: both change sign in xdyn's frame.
+    ASSERT_DOUBLE_EQ(-0.226E+06, precal.get_added_mass()(0, 2));
+    ASSERT_DOUBLE_EQ(-0.240896E+03 * 1e3, precal.get_added_mass_coeff(0, 2).back());
+    ASSERT_DOUBLE_EQ(0.110E+06, precal.get_added_mass()(0, 0));
+}
+
 TEST_F(PrecalParserTest, can_get_radiation_damping_matrix_coefficients_for_each_frequency)
 {
     const auto precal =
         PrecalParser::from_string(test_data::read("tutorials/ONRT_SIMMAN.raodb.ini"));
     const std::vector<double> Br_34 = precal.get_radiation_damping_coeff(2, 3);
     ASSERT_EQ(7, Br_34.size());
-    ASSERT_DOUBLE_EQ(-0.223749E-03 * 1e3, Br_34.at(0));
-    ASSERT_DOUBLE_EQ(-0.214409E-03 * 1e3, Br_34.at(1));
-    ASSERT_DOUBLE_EQ(0.123597E-02 * 1e3, Br_34.at(2));
-    ASSERT_DOUBLE_EQ(0.176562E-02 * 1e3, Br_34.at(3));
-    ASSERT_DOUBLE_EQ(0.260162E-03 * 1e3, Br_34.at(4));
-    ASSERT_DOUBLE_EQ(-0.352648E-03 * 1e3, Br_34.at(5));
-    ASSERT_DOUBLE_EQ(-0.102490E-02 * 1e3, Br_34.at(6));
+    // The file gives B34 with z up: in xdyn's frame (z down) its sign changes
+    const double z_down = -1;
+    ASSERT_DOUBLE_EQ(z_down * -0.223749E-03 * 1e3, Br_34.at(0));
+    ASSERT_DOUBLE_EQ(z_down * -0.214409E-03 * 1e3, Br_34.at(1));
+    ASSERT_DOUBLE_EQ(z_down * 0.123597E-02 * 1e3, Br_34.at(2));
+    ASSERT_DOUBLE_EQ(z_down * 0.176562E-02 * 1e3, Br_34.at(3));
+    ASSERT_DOUBLE_EQ(z_down * 0.260162E-03 * 1e3, Br_34.at(4));
+    ASSERT_DOUBLE_EQ(z_down * -0.352648E-03 * 1e3, Br_34.at(5));
+    ASSERT_DOUBLE_EQ(z_down * -0.102490E-02 * 1e3, Br_34.at(6));
 }
 
 TEST_F(
@@ -326,13 +341,15 @@ TEST_F(
         PrecalParser::from_string(test_data::read("precal/precal_with_si_unit.raodb.ini"));
     const std::vector<double> Br_34 = precal.get_radiation_damping_coeff(2, 3);
     ASSERT_EQ(7, Br_34.size());
-    ASSERT_DOUBLE_EQ(-0.223749E-03, Br_34.at(0));
-    ASSERT_DOUBLE_EQ(-0.214409E-03, Br_34.at(1));
-    ASSERT_DOUBLE_EQ(0.123597E-02, Br_34.at(2));
-    ASSERT_DOUBLE_EQ(0.176562E-02, Br_34.at(3));
-    ASSERT_DOUBLE_EQ(0.260162E-03, Br_34.at(4));
-    ASSERT_DOUBLE_EQ(-0.352648E-03, Br_34.at(5));
-    ASSERT_DOUBLE_EQ(-0.102490E-02, Br_34.at(6));
+    // The file gives B34 with z up: in xdyn's frame (z down) its sign changes
+    const double z_down = -1;
+    ASSERT_DOUBLE_EQ(z_down * -0.223749E-03, Br_34.at(0));
+    ASSERT_DOUBLE_EQ(z_down * -0.214409E-03, Br_34.at(1));
+    ASSERT_DOUBLE_EQ(z_down * 0.123597E-02, Br_34.at(2));
+    ASSERT_DOUBLE_EQ(z_down * 0.176562E-02, Br_34.at(3));
+    ASSERT_DOUBLE_EQ(z_down * 0.260162E-03, Br_34.at(4));
+    ASSERT_DOUBLE_EQ(z_down * -0.352648E-03, Br_34.at(5));
+    ASSERT_DOUBLE_EQ(z_down * -0.102490E-02, Br_34.at(6));
 }
 
 TEST_F(PrecalParserTest, can_parse_diffraction_module_raos)
