@@ -136,6 +136,10 @@ class DiffractionForceModelTest(unittest.TestCase):
         data.use_encounter_period = True
         force_model = DiffractionForceModel(data, BODY_NAME, env)
         T = 64.0
+        # The wave reaches the calculation point H, 0.696 m forward of the body origin, with phase k.x.
+        k = (2 * np.pi / T) ** 2 / 9.81
+        kx_0 = k * 0.696
+        kx_30 = k * 0.696 * np.cos(30.0 * np.pi / 180)
 
         # Ship heading is always 0 (due North), encounter period varies with U and wave heading
         # Values from the force model are compared to values from the HDB data (amplitude and phase)
@@ -147,32 +151,32 @@ class DiffractionForceModelTest(unittest.TestCase):
         states = get_states_with_forward_speed(0.0)
         F = force_model.get_force(states, 0.0, env)
         assert_equal = lambda x, y, delta: self.assertAlmostEqual(x, y, delta=delta)
-        assert_equal(F.X(), 3.378373e3 * np.sin(-2.088816), 10)
+        assert_equal(F.X(), 3.378373e3 * np.sin(kx_0 + 3.659612), 10)
         assert_equal(F.Y(), 0, 10)
-        assert_equal(F.Z(), -3.282703e5 * np.sin(-1.636404), 20)
+        assert_equal(F.Z(), -3.282703e5 * np.sin(kx_0 + 3.207200), 20)
         assert_equal(F.K(), 0, 10)
-        assert_equal(F.M(), -2.267054e6 * np.sin(-1.789263), 400)
+        assert_equal(F.M(), -2.267054e6 * np.sin(kx_0 + 3.360059), 400)
         assert_equal(F.N(), 0, 10)
 
         # U=48.763, wave direction=0°, wave period = 64s -> encounter period = 125s, incidence = 0°
         states = get_states_with_forward_speed(48.762833661758)
         F = force_model.get_force(states, 0.0, env)
-        assert_equal(F.X(), 9.472648e2 * np.sin(-2.189364), 10)
+        assert_equal(F.X(), 9.472648e2 * np.sin(kx_0 + 3.760160), 10)
         assert_equal(F.Y(), 0, 10)
-        assert_equal(F.Z(), -8.336677e4 * np.sin(-1.596137), 10)
+        assert_equal(F.Z(), -8.336677e4 * np.sin(kx_0 + 3.166933), 10)
         assert_equal(F.K(), 0, 10)
-        assert_equal(F.M(), -5.817311e5 * np.sin(-1.825686), 110)
+        assert_equal(F.M(), -5.817311e5 * np.sin(kx_0 + 3.396482), 110)
         assert_equal(F.N(), 0, 10)
 
         # U=-1498.86, wave direction=0°, wave period = 64s -> encounter period = 4s, incidence = 0°
         states = get_states_with_forward_speed(-1498.8575920622336)
         F = force_model.get_force(states, 0.0, env)
-        assert_equal(F.X(), 5.084407e4 * np.sin(1.135123), 20)
+        assert_equal(F.X(), 5.084407e4 * np.sin(kx_0 + 0.435673), 20)
         assert_equal(F.Y(), 0, 10)
-        assert_equal(F.Z(), -3.997774e5 * np.sin(8.389206e-1), 200)
+        assert_equal(F.Z(), -3.997774e5 * np.sin(kx_0 + 0.731876), 200)
         assert_equal(F.K(), 0, 10)
         assert_equal(
-            F.M(), -3.209051e7 * np.sin(8.356066e-1), 15000
+            F.M(), -3.209051e7 * np.sin(kx_0 + 0.735190), 15000
         )  # Still a small relative error
         assert_equal(F.N(), 0, 10)
 
@@ -182,33 +186,33 @@ class DiffractionForceModelTest(unittest.TestCase):
         # U=0, wave direction=-30° -> encounter period = wave period = 64s, incidence = 30°
         states = get_states_with_forward_speed(0.0)
         F = force_model.get_force(states, 0.0, env)
-        assert_equal(F.X(), 3.275670e3 * np.sin(-2.028876), 10)
-        assert_equal(F.Y(), -3.409648e4 * np.sin(3.130008), 30)
-        assert_equal(F.Z(), -3.283568e5 * np.sin(-1.636047), 20)
-        assert_equal(F.K(), 1.685674e4 * np.sin(1.350179e-1), 10)
-        assert_equal(F.M(), -2.255748e6 * np.sin(-1.768062), 300)
-        assert_equal(F.N(), -4.594584e5 * np.sin(3.053413), 300)
+        assert_equal(F.X(), 3.275670e3 * np.sin(kx_30 + 3.599672), 10)
+        assert_equal(F.Y(), -3.409648e4 * np.sin(kx_30 + -1.559212), 30)
+        assert_equal(F.Z(), -3.283568e5 * np.sin(kx_30 + 3.206843), 20)
+        assert_equal(F.K(), 1.685674e4 * np.sin(kx_30 + 1.435778), 10)
+        assert_equal(F.M(), -2.255748e6 * np.sin(kx_30 + 3.338858), 300)
+        assert_equal(F.N(), -4.594584e5 * np.sin(kx_30 + -1.482617), 300)
 
         # U=56.31, wave direction=-30°, wave period = 64s -> encounter period = 125s, incidence = 30°
         states = get_states_with_forward_speed(56.306470282129844)
         F = force_model.get_force(states, 0.0, env)
-        assert_equal(F.X(), 9.067188e2 * np.sin(-2.123063), 10)
-        assert_equal(F.Y(), -8.953133e3 * np.sin(3.138567), 10)
-        assert_equal(F.Z(), -8.339660e4 * np.sin(-1.595086), 10)
-        assert_equal(F.K(), 4.420171e3 * np.sin(3.533363e-2), 10)
-        assert_equal(F.M(), -5.772251e5 * np.sin(-1.794767), 100)
-        assert_equal(F.N(), -1.199319e5 * np.sin(3.118377), 100)
+        assert_equal(F.X(), 9.067188e2 * np.sin(kx_30 + 3.693859), 10)
+        assert_equal(F.Y(), -8.953133e3 * np.sin(kx_30 + -1.567771), 10)
+        assert_equal(F.Z(), -8.339660e4 * np.sin(kx_30 + 3.165882), 10)
+        assert_equal(F.K(), 4.420171e3 * np.sin(kx_30 + 1.535463), 10)
+        assert_equal(F.M(), -5.772251e5 * np.sin(kx_30 + 3.365563), 100)
+        assert_equal(F.N(), -1.199319e5 * np.sin(kx_30 + -1.547581), 100)
 
         # U=-1730.73, wave direction=-30°, wave period = 64s -> encounter period = 4s, incidence = 30°
         states = get_states_with_forward_speed(-1730.7316685080896)
         F = force_model.get_force(states, 0.0, env)
-        assert_equal(F.X(), 8.567009e4 * np.sin(-2.077326), 30)
-        assert_equal(F.Y(), -3.284304e5 * np.sin(5.459499e-1), 200)
-        assert_equal(F.Z(), -5.820626e5 * np.sin(-1.525810), 20)
-        assert_equal(F.K(), 1.460688e6 * np.sin(6.670656e-1), 700)
-        assert_equal(F.M(), -3.140660e7 * np.sin(-1.375271), 4000)  # Still a small relative error
+        assert_equal(F.X(), 8.567009e4 * np.sin(kx_30 + 3.648122), 30)
+        assert_equal(F.Y(), -3.284304e5 * np.sin(kx_30 + 1.024846), 200)
+        assert_equal(F.Z(), -5.820626e5 * np.sin(kx_30 + 3.096606), 20)
+        assert_equal(F.K(), 1.460688e6 * np.sin(kx_30 + 0.903731), 700)
+        assert_equal(F.M(), -3.140660e7 * np.sin(kx_30 + 2.946067), 4000)  # Still a small relative error
         assert_equal(
-            F.N(), -2.301511e7 * np.sin(5.846877e-1), 12000
+            F.N(), -2.301511e7 * np.sin(kx_30 + 0.986109), 12000
         )  # Still a small relative error
         os.remove(hdb_filename)
 

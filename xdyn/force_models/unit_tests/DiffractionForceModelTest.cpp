@@ -125,6 +125,10 @@ TEST_F(DiffractionForceModelTest, encounter_frequency_example)
     input.use_encounter_period = true;
     const DiffractionForceModel force_model(input, BODY_NAME, env);
     double T = 64;
+    // The wave reaches the calculation point H, 0.696 m forward of the body origin, with phase k.x.
+    const double k = (2 * M_PI / T) * (2 * M_PI / T) / 9.81;
+    const double kx_0 = k * 0.696;
+    const double kx_30 = k * 0.696 * cos(30. * M_PI / 180);
 
     // Ship heading is always 0 (due North), encounter period varies with U and wave heading
     // Values from the force model are compared to values from the HDB data (amplitude and phase)
@@ -135,31 +139,31 @@ TEST_F(DiffractionForceModelTest, encounter_frequency_example)
     // U=0, wave direction=0° -> encounter period = wave period = 64s, incidence = 0°
     states = get_states_with_forward_speed(0.);
     auto F = force_model.get_force(states, 0., env, {});
-    ASSERT_NEAR(F.X(), 3.378373e3 * sin(-2.088816), 10);
+    ASSERT_NEAR(F.X(), 3.378373e3 * sin(kx_0 + 3.659612), 10);
     ASSERT_NEAR(F.Y(), 0, 10);
-    ASSERT_NEAR(F.Z(), -3.282703e5 * sin(-1.636404), 20);
+    ASSERT_NEAR(F.Z(), -3.282703e5 * sin(kx_0 + 3.207200), 20);
     ASSERT_NEAR(F.K(), 0, 10);
-    ASSERT_NEAR(F.M(), -2.267054e6 * sin(-1.789263), 400);
+    ASSERT_NEAR(F.M(), -2.267054e6 * sin(kx_0 + 3.360059), 400);
     ASSERT_NEAR(F.N(), 0, 10);
 
     // U=48.763, wave direction=0°, wave period = 64s -> encounter period = 125s, incidence = 0°
     states = get_states_with_forward_speed(48.762833661758);
     F = force_model.get_force(states, 0., env, {});
-    ASSERT_NEAR(F.X(), 9.472648e2 * sin(-2.189364), 10);
+    ASSERT_NEAR(F.X(), 9.472648e2 * sin(kx_0 + 3.760160), 10);
     ASSERT_NEAR(F.Y(), 0, 10);
-    ASSERT_NEAR(F.Z(), -8.336677e4 * sin(-1.596137), 10);
+    ASSERT_NEAR(F.Z(), -8.336677e4 * sin(kx_0 + 3.166933), 10);
     ASSERT_NEAR(F.K(), 0, 10);
-    ASSERT_NEAR(F.M(), -5.817311e5 * sin(-1.825686), 110);
+    ASSERT_NEAR(F.M(), -5.817311e5 * sin(kx_0 + 3.396482), 110);
     ASSERT_NEAR(F.N(), 0, 10);
 
     // U=-1498.86, wave direction=0°, wave period = 64s -> encounter period = 4s, incidence = 0°
     states = get_states_with_forward_speed(-1498.8575920622336);
     F = force_model.get_force(states, 0., env, {});
-    ASSERT_NEAR(F.X(), 5.084407e4 * sin(1.135123), 20);
+    ASSERT_NEAR(F.X(), 5.084407e4 * sin(kx_0 + 0.435673), 20);
     ASSERT_NEAR(F.Y(), 0, 10);
-    ASSERT_NEAR(F.Z(), -3.997774e5 * sin(8.389206e-1), 200);
+    ASSERT_NEAR(F.Z(), -3.997774e5 * sin(kx_0 + 0.731876), 200);
     ASSERT_NEAR(F.K(), 0, 10);
-    ASSERT_NEAR(F.M(), -3.209051e7 * sin(8.356066e-1), 15000);  // Still a small relative error
+    ASSERT_NEAR(F.M(), -3.209051e7 * sin(kx_0 + 0.735190), 15000);  // Still a small relative error
     ASSERT_NEAR(F.N(), 0, 10);
 
     // Second battery of tests: wave direction=-30° (North-West)
@@ -168,32 +172,32 @@ TEST_F(DiffractionForceModelTest, encounter_frequency_example)
     // U=0, wave direction=-30° -> encounter period = wave period = 64s, incidence = 30°
     states = get_states_with_forward_speed(0.);
     F = force_model.get_force(states, 0., env, {});
-    ASSERT_NEAR(F.X(), 3.275670e3 * sin(-2.028876), 10);
-    ASSERT_NEAR(F.Y(), -3.409648e4 * sin(3.130008), 30);
-    ASSERT_NEAR(F.Z(), -3.283568e5 * sin(-1.636047), 20);
-    ASSERT_NEAR(F.K(), 1.685674e4 * sin(1.350179e-1), 10);
-    ASSERT_NEAR(F.M(), -2.255748e6 * sin(-1.768062), 300);
-    ASSERT_NEAR(F.N(), -4.594584e5 * sin(3.053413), 300);
+    ASSERT_NEAR(F.X(), 3.275670e3 * sin(kx_30 + 3.599672), 10);
+    ASSERT_NEAR(F.Y(), -3.409648e4 * sin(kx_30 + -1.559212), 30);
+    ASSERT_NEAR(F.Z(), -3.283568e5 * sin(kx_30 + 3.206843), 20);
+    ASSERT_NEAR(F.K(), 1.685674e4 * sin(kx_30 + 1.435778), 10);
+    ASSERT_NEAR(F.M(), -2.255748e6 * sin(kx_30 + 3.338858), 300);
+    ASSERT_NEAR(F.N(), -4.594584e5 * sin(kx_30 + -1.482617), 300);
 
     // U=56.31, wave direction=-30°, wave period = 64s -> encounter period = 125s, incidence = 30°
     states = get_states_with_forward_speed(56.306470282129844);
     F = force_model.get_force(states, 0., env, {});
-    ASSERT_NEAR(F.X(), 9.067188e2 * sin(-2.123063), 10);
-    ASSERT_NEAR(F.Y(), -8.953133e3 * sin(3.138567), 10);
-    ASSERT_NEAR(F.Z(), -8.339660e4 * sin(-1.595086), 10);
-    ASSERT_NEAR(F.K(), 4.420171e3 * sin(3.533363e-2), 10);
-    ASSERT_NEAR(F.M(), -5.772251e5 * sin(-1.794767), 100);
-    ASSERT_NEAR(F.N(), -1.199319e5 * sin(3.118377), 100);
+    ASSERT_NEAR(F.X(), 9.067188e2 * sin(kx_30 + 3.693859), 10);
+    ASSERT_NEAR(F.Y(), -8.953133e3 * sin(kx_30 + -1.567771), 10);
+    ASSERT_NEAR(F.Z(), -8.339660e4 * sin(kx_30 + 3.165882), 10);
+    ASSERT_NEAR(F.K(), 4.420171e3 * sin(kx_30 + 1.535463), 10);
+    ASSERT_NEAR(F.M(), -5.772251e5 * sin(kx_30 + 3.365563), 100);
+    ASSERT_NEAR(F.N(), -1.199319e5 * sin(kx_30 + -1.547581), 100);
 
     // U=-1730.73, wave direction=-30°, wave period = 64s -> encounter period = 4s, incidence = 30°
     states = get_states_with_forward_speed(-1730.7316685080896);
     F = force_model.get_force(states, 0., env, {});
-    ASSERT_NEAR(F.X(), 8.567009e4 * sin(-2.077326), 30);
-    ASSERT_NEAR(F.Y(), -3.284304e5 * sin(5.459499e-1), 200);
-    ASSERT_NEAR(F.Z(), -5.820626e5 * sin(-1.525810), 20);
-    ASSERT_NEAR(F.K(), 1.460688e6 * sin(6.670656e-1), 700);
-    ASSERT_NEAR(F.M(), -3.140660e7 * sin(-1.375271), 4000);     // Still a small relative error
-    ASSERT_NEAR(F.N(), -2.301511e7 * sin(5.846877e-1), 12000);  // Still a small relative error
+    ASSERT_NEAR(F.X(), 8.567009e4 * sin(kx_30 + 3.648122), 30);
+    ASSERT_NEAR(F.Y(), -3.284304e5 * sin(kx_30 + 1.024846), 200);
+    ASSERT_NEAR(F.Z(), -5.820626e5 * sin(kx_30 + 3.096606), 20);
+    ASSERT_NEAR(F.K(), 1.460688e6 * sin(kx_30 + 0.903731), 700);
+    ASSERT_NEAR(F.M(), -3.140660e7 * sin(kx_30 + 2.946067), 4000);   // Still a small relative error
+    ASSERT_NEAR(F.N(), -2.301511e7 * sin(kx_30 + 0.986109), 12000);  // Still a small relative error
 }
 
 double small_relative_error(const double val);
