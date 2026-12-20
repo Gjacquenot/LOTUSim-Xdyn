@@ -13,6 +13,7 @@ public:
     std::vector<double> get_radiation_damping_coeff(const size_t i, const size_t j) const override;
     std::vector<double> get_added_mass_coeff(const size_t i, const size_t j) const override;
     Eigen::Matrix<double, 6, 6> get_added_mass() const override;
+    double get_forward_speed() const override;
 
 private:
     HDBParserForTests();

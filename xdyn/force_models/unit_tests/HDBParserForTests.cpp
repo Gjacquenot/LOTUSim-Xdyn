@@ -64,3 +64,8 @@ Eigen::Matrix<double, 6, 6> HDBParserForTests::get_added_mass() const
     }
     return ret;
 }
+
+double HDBParserForTests::get_forward_speed() const
+{
+    return 0;
+}

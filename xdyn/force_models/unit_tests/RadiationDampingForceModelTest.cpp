@@ -370,6 +370,79 @@ TEST_F(RadiationDampingForceModelTest, matrix_product_should_be_done_properly)
         10 * EPS);
 }
 
+TEST_F(RadiationDampingForceModelTest, force_is_applied_at_the_calculation_point)
+{
+    RadiationDampingForceModel::Input input;
+    input.yaml = get_yaml_data(false);
+    input.yaml.calculation_point_in_body_frame = YamlCoordinates(1, 2, 3);
+    input.parser = get_hdb_data(input.yaml);
+    EnvironmentAndFrames env;
+    RadiationDampingForceModel F(input, "", env);
+    BodyStates states(100);
+    record(states, 0, 0);
+    record(states, 10, 0);
+    const auto P = F.get_force(states, 0, env, {}).get_point();
+    ASSERT_DOUBLE_EQ(1, P.x());
+    ASSERT_DOUBLE_EQ(2, P.y());
+    ASSERT_DOUBLE_EQ(3, P.z());
+}
+
+TEST_F(
+    RadiationDampingForceModelTest,
+    forward_speed_correction_adds_U_Ka33_to_the_heave_pitch_kernel)
+{
+    // B35(w, U) = B35(w) + U Ma33(w) and B35(inf, U) = U A33, so with diagonal coefficients only
+    // the heave force due to a pitch rate q at mean surge speed U is -U (Ka33 * q) - U A33 q(now),
+    // where Ka33 is the cos transform of Ma33(w) - A33.
+    RadiationDampingForceModel::Input input;
+    input.yaml = get_yaml_data(false);
+    input.yaml.forward_speed_correction = true;
+    input.parser = get_hdb_data(input.yaml);
+    EnvironmentAndFrames env;
+    RadiationDampingForceModel F(input, "", env);
+    BodyStates states(100);
+    const double U = 3;
+    const double tmax = input.yaml.tau_max;
+    const auto q = [](const double t) { return std::sin(2 * PI * t / 7); };
+    const size_t n = 1000;
+    for (size_t i = 0; i <= n; ++i) {
+        const double t = tmax * static_cast<double>(i) / static_cast<double>(n);
+        record(states, t, U, 0, 0, 0, q(t), 0);
+    }
+
+    const RadiationDampingBuilder builder(
+        input.yaml.type_of_quadrature_for_convolution,
+        input.yaml.type_of_quadrature_for_cos_transform);
+    const auto omega = input.parser->get_angular_frequencies();
+    const double A33 = input.parser->get_added_mass()(2, 2);
+    auto Ma33_minus_A33 = input.parser->get_added_mass_coeff(2, 2);
+    for (auto& m : Ma33_minus_A33) {
+        m -= A33;
+    }
+    const auto taus = builder.build_regular_intervals(
+        input.yaml.tau_min,
+        input.yaml.tau_max,
+        input.yaml.nb_of_points_for_retardation_function_discretization);
+    const auto Ka33 = builder.build_retardation_function(
+        builder.build_interpolator(omega, Ma33_minus_A33),
+        taus,
+        1E-3,
+        omega.front(),
+        omega.back());
+    const auto q_history = [&states](const double tau) { return states.q(tau); };
+    // The convolution quadrature is adaptive with an absolute tolerance: integrate the same
+    // product as the model, U Ka33 q, rather than scaling Ka33 q afterwards.
+    const std::function<double(double)> U_Ka33 = [&Ka33, U](const double tau) {
+        return U * Ka33(tau);
+    };
+    const double U_Ka33_q =
+        builder.convolution(q_history, U_Ka33, input.yaml.tau_min, input.yaml.tau_max);
+    ASSERT_GT(std::abs(U_Ka33_q), 1);
+
+    const auto Frad = F.get_force(states, tmax, env, {});
+    ASSERT_NEAR(-U_Ka33_q - U * A33 * q(tmax), Frad.Z(), 1E-3 * std::abs(U_Ka33_q));
+}
+
 TEST_F(RadiationDampingForceModelTest, cannot_specify_both_hdb_and_precal_r_files)
 {
     const std::string invalid_yaml = "model: radiation damping\n"

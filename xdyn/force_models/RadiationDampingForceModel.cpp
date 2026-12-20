@@ -131,7 +131,7 @@ public:
         , Tmax(yaml.tau_max)
         , H0(yaml.calculation_point_in_body_frame.x,
              yaml.calculation_point_in_body_frame.y,
-             yaml.calculation_point_in_body_frame.y)
+             yaml.calculation_point_in_body_frame.z)
         , remove_constant_speed(yaml.remove_constant_speed)
         , forward_speed_correction(yaml.forward_speed_correction)
     {
@@ -224,16 +224,16 @@ public:
             // 3 last column
             if (j == 3) {
                 // Column 4
-                // Kb(i,j) + V*Ka(i,3)
-                return Kb[i][j] + Ubar[1] * Ka[i][2];
+                // Kb(i,j) - V*Ka(i,3)
+                return Kb[i][j] - Ubar[1] * Ka[i][2];
             } else if (j == 4) {
                 // Column 5
-                // Kb(i,j) - U*Ka(i,3)
-                return Kb[i][j] - Ubar[0] * Ka[i][2];
+                // Kb(i,j) + U*Ka(i,3)
+                return Kb[i][j] + Ubar[0] * Ka[i][2];
             } else {
                 // Column 6
-                // Kb(i,j) + U*Ka(i,2) - V*Ka(i,1)
-                return Kb[i][j] + Ubar[0] * Ka[i][1] - Ubar[1] * Ka[i][0];
+                // Kb(i,j) - U*Ka(i,2) + V*Ka(i,1)
+                return Kb[i][j] - Ubar[0] * Ka[i][1] + Ubar[1] * Ka[i][0];
             }
         } else {
             return Kb[i][j];
