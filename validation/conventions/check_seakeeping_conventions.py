@@ -8,9 +8,14 @@
 xdyn works in NED with a body frame x forward, y starboard, z down. The
 hydrodynamic databases (AQUA+ HDB, PRECAL_R) use x forward, y port, z up.
 Each check states the convention it relies on, derives the expected result
-with sympy, and compares it with what the documentation (doc/user_fr of the
-original xdyn) or the C++ code does. A check that reads the C++ sources is
-skipped when the sources are not found.
+with sympy, and compares it with what the documentation or the C++ code does.
+A check that reads the C++ sources is skipped when the sources are not found.
+
+The documentation checks encode the published documentation of the original
+xdyn, doc/user_fr at gitlab.com/sirehna_naval_group/sirehna/xdyn commit
+e1389a47, and keep failing until it changes. doc_user_fr.patch, next to this
+script, corrects every error they report; it applies with `git apply` at the
+root of that repository.
 
     uv run --script validation/conventions/check_seakeeping_conventions.py
 

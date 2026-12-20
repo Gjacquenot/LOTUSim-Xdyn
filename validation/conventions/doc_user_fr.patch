@@ -1,0 +1,181 @@
+diff --git a/doc/user_fr/diffraction_radiation.md b/doc/user_fr/diffraction_radiation.md
+index 9ce06ff..f273fd6 100644
+--- a/doc/user_fr/diffraction_radiation.md
++++ b/doc/user_fr/diffraction_radiation.md
+@@ -515,9 +515,9 @@ Où $`L_s`$ est une matrice de sélection qui dépend des vitesses moyennes :
+ ```math
+ L_s(V_s) =
+ \begin{bmatrix}
+-0 & 0 & 0 & 0 & 0 & \bar{V} \\
+-0 & 0 & 0 & 0 & 0 & -\bar{U} \\
+-0 & 0 & 0 & -\bar{V} & \bar{U} & 0 \\
++0 & 0 & 0 & 0 & 0 & -\bar{V} \\
++0 & 0 & 0 & 0 & 0 & \bar{U} \\
++0 & 0 & 0 & \bar{V} & -\bar{U} & 0 \\
+ 0 & 0 & 0 & 0 & 0 & 0 \\
+ 0 & 0 & 0 & 0 & 0 & 0 \\
+ 0 & 0 & 0 & 0 & 0 & 0 \\
+@@ -540,10 +540,10 @@ K(\tau,V_s) = \frac{2}{\pi}\int_0^{+\infty} [B_r(\omega,V_s) - B_\infty(V_s)]\co
+ En utilisant la correction précédente et la notation $`A = {M_A}_{0,\infty}`$, on a :
+ 
+ ```math
+-K(\tau,V_s) = \frac{2}{\pi}\int_0^{+\infty} [{B_r}_0(V_s) - {M_A}_0(\omega) \cdot L_s(V_s) + {M_A}_{0,\infty} \cdot L_s(V_s)]\cos(\omega\tau)d\omega
++K(\tau,V_s) = \frac{2}{\pi}\int_0^{+\infty} [{B_r}_0(\omega) - {M_A}_0(\omega) \cdot L_s(V_s) + {M_A}_{0,\infty} \cdot L_s(V_s)]\cos(\omega\tau)d\omega
+ ```
+ ```math
+-K(\tau,V_s) = \frac{2}{\pi}\int_0^{+\infty} {B_r}_0(V_s) \cos(\omega\tau)d\omega - \frac{2}{\pi}\int_0^{+\infty} [{M_A}_0(\omega) - A]\cos(\omega\tau)d\omega \cdot L_s(V_s)
++K(\tau,V_s) = \frac{2}{\pi}\int_0^{+\infty} {B_r}_0(\omega) \cos(\omega\tau)d\omega - \frac{2}{\pi}\int_0^{+\infty} [{M_A}_0(\omega) - A]\cos(\omega\tau)d\omega \cdot L_s(V_s)
+ ```
+ ```math
+ K(\tau,V_s) = K_B(\tau) - K_A(\tau) \cdot L_s(V_s)
+@@ -633,7 +633,7 @@ suivantes sont réalisées :
+   fonctions de retard (afin de valider les bornes d'intégration et l'algorithme
+   utilisés). Pour activer la verbosité, on met la clef `output Br and K` à
+   `true`. Sinon on la met à `false`.
+-- Utilisation de la vitesse d'oscillation : lorsque la clef booléenne `remove constant speed` vaut `true`, xdyn va soustraire la vitesse moyenne $`Vs`$ (calculée sur la période `tau max`) à la vitesse totale $`\dot{X}_b`$ pour utiliser la vitesse d'oscillation $`\dot{X}`$ pour le calcul de l'effort de radiation. Si cette clef est fixée à `false`, **xdyn utilise la vitesse totale**. Ce paramètre est optionnel et sa valeur par défaut est `false`.
++- Utilisation de la vitesse d'oscillation : lorsque la clef booléenne `remove constant speed` vaut `true`, xdyn va soustraire la vitesse moyenne $`V_s`$ (calculée sur la période `tau max`) à la vitesse totale $`\dot{X}`$ pour utiliser la vitesse d'oscillation $`\dot{X}_b`$ pour le calcul de l'effort de radiation. Si cette clef est fixée à `false`, **xdyn utilise la vitesse totale**. Ce paramètre est optionnel et sa valeur par défaut est `false`.
+ - Correction avec vitesse d'avance : la clé booléenne `forward speed correction` peut prendre la valeur `true` pour appliquer la correction des coefficients avec vitesse d'avance. Cette clé est optionelle et peut donc être omise, la correction ne sera alors pas appliquée.
+ 
+ Voici un exemple de mise en données utilisant un fichier HDB :
+diff --git a/doc/user_fr/modeles_efforts.md b/doc/user_fr/modeles_efforts.md
+index ffd80d2..1386bb0 100644
+--- a/doc/user_fr/modeles_efforts.md
++++ b/doc/user_fr/modeles_efforts.md
+@@ -522,7 +522,8 @@ ou (pour utiliser un fichier PRECAL_R) :
+   l'axe (Ox) pour obtenir les points entre $`180^{\circ}`$ et $`360^{\circ}`$.
+   En pratique, cela signifie que l'on prend
+   $`RAO(T_p,\beta)=RAO(Tp,2\pi-\beta)`$ si $`\beta>\pi`$ et que `mirror for 180
+-  to 360` vaut `true`.
++  to 360` vaut `true`, en changeant le signe des modules de $`F_Y`$, $`M_X`$ et
++  $`M_Z`$ (symétrie par rapport au plan $`(x,z)`$).
+ - `calculation point in body frame` : coordonnées du point de calcul.
+   Uniquement pour les fichiers HDB. Pour les fichiers PRECAL_R, le point de
+   calcul est nécessairement le centre de gravité.
+@@ -580,7 +581,7 @@ deux fonctions RAO par axe $`k`$
+ Pour calculer les efforts et les moments, pour une houle de direction de propagation $`\psi`$, on
+ somme les RAO comme pour le calcul de l'élévation de la surface libre en suivant la convention AQUA+ :
+ 
+-$`F_k(x_H,y_H,t,u) = -\sum_{i=1}^{nfreq}\sum_{j=1}^{ndir}
++$`F_k(x_H,y_H,t,u) = \sum_{i=1}^{nfreq}\sum_{j=1}^{ndir}
+ {RAO^{k}}_{\textrm{module}}(u,\omega_i,\psi-\psi_j)\cdot a_{i,j}
+ \cdot\sin(k\cdot(x_H\cdot \cos(\psi_j) + y_H\cdot \sin(\psi_j))-\omega_i\cdot
+ t-{RAO^{k}}_{\textrm{phase}}(u,\omega_i,\psi-\psi_j)+\phi_{ij})`$
+@@ -608,6 +609,12 @@ a_{i,j}^2=A(\omega_i,\gamma_j)^2 = 2 S(\omega_i)d\omega D(\gamma_j) d\gamma
+   l'avant, i.e. houle de l'arrière, et $`\pi`$ pour une houle se propageant de
+   l'avant vers l'arrière, i.e. houle de face).
+ 
++Avec l'élévation $`\eta=\sum a_{i,j}\sin(k\cdot(x\cdot\cos(\psi_j)+y\cdot\sin(\psi_j))-\omega_i\cdot t+\phi_{ij})`$
++(comptée positive vers le haut), chaque terme est l'élévation au point de calcul
++multipliée par le module de la RAO et avancée de sa phase : c'est la convention
++d'AQUA+. Pour une houle très longue, la RAO de Froude-Krylov en pilonnement a une
++phase nulle et l'effort vertical est bien $`\rho g A_{wp}\eta`$, vers le haut sous une crête.
++
+ Les RAO lues depuis le fichier n'étant pas modifiées, l'expression précédente
+ donne un torseur d'effort exprimé dans un repère Z vers le haut et au point de
+ calcul de la RAO : pour l'exprimer dans le repère Z vers le bas d'xdyn, on
+@@ -665,7 +672,7 @@ Où $`\vec{k}`$ est la vecteur d'onde, dans la direction de propagation de la va
+ longueur $`k = \frac{2 \pi}{\lambda}`$.
+ On a alors l'expression suivante pour les efforts de diffraction :
+ 
+-$`F_k(x_H,y_H,t,u) = -\sum_{i=1}^{nfreq}\sum_{j=1}^{ndir}
++$`F_k(x_H,y_H,t,u) = \sum_{i=1}^{nfreq}\sum_{j=1}^{ndir}
+ {RAO^{k}}_{\textrm{module}}(u,\omega_e,\psi-\psi_j)\cdot a_{i,j}
+ \cdot\sin(k\cdot(x_H\cdot \cos(\psi_j) + y_H\cdot \sin(\psi_j))-\omega_i\cdot
+ t-{RAO^{k}}_{\textrm{phase}}(u,\omega_e,\psi-\psi_j)+\phi_{ij})`$
+@@ -704,7 +711,8 @@ Le paramètre `mirror for 180 to 360` sert à pouvoir ne spécifier que la parti
+ de la RAO entre $`0^{\circ}`$ et $`180^{\circ}`$, quitte à la symétriser par rapport
+ à l'axe (Ox) pour obtenir les points entre $`180^{\circ}`$ et $`360^{\circ}`$. En
+ pratique, cela signifie que l'on prend $`RAO(T_p,\beta)=RAO(Tp,2\pi-\beta)`$ si
+-$`\beta>\pi`$ et que `mirror for 180 to 360` vaut `true`.
++$`\beta>\pi`$ et que `mirror for 180 to 360` vaut `true`, en changeant le signe
++des modules de $`F_Y`$, $`M_X`$ et $`M_Z`$ (symétrie par rapport au plan $`(x,z)`$).
+ 
+ Le paramètre booléen `use encounter period` est optionnel et indique à xdyn de calculer la
+ période de rencontre $`T_e`$ pour interpoler la force de diffraction depuis le fichier HDB.
+diff --git a/doc/user_fr/modeles_environnementaux.md b/doc/user_fr/modeles_environnementaux.md
+index d0fc2bf..e5cb328 100644
+--- a/doc/user_fr/modeles_environnementaux.md
++++ b/doc/user_fr/modeles_environnementaux.md
+@@ -190,7 +190,7 @@ $`\eta(x,y,t) = +\frac{1}{g} \frac{\partial\phi(x,y,z=0,t)}{\partial t}
+ =-\sum_{i=1}^{nfreq} A(\omega_i) \sin(k_i\cdot(x\cdot \cos(\gamma)+
+ y\cdot \sin(\gamma))-\omega_i\cdot t+\phi_{i})`$
+ 
+-où $`\gamma`$ désigne la direction de provenance de la houle, définie à la section
++où $`\gamma`$ désigne la direction de propagation de la houle, définie à la section
+ [convention de houle](#section_Direction_houle).
+ 
+ L'élévation $`\eta`$ de la houle en un point $`(x,y)`$ est un signal temporel
+diff --git a/doc/user_fr/reperes_et_conventions.md b/doc/user_fr/reperes_et_conventions.md
+index 98ad639..ce73844 100644
+--- a/doc/user_fr/reperes_et_conventions.md
++++ b/doc/user_fr/reperes_et_conventions.md
+@@ -147,24 +147,24 @@ Les deux tableaux suivants présentent les 36 conventions possibles :
+ | 16 | axis  | x z y      | Extrinsic   | $`R_Y(\psi).R_Z(\theta).R_X(\phi)`$ | Cardan - Tait - Bryan  |
+ | 17 | axis  | y x y      | Extrinsic   | $`R_Y(\psi).R_X(\theta).R_Y(\phi)`$ | Euler                  |
+ | 18 | axis  | y x z      | Extrinsic   | $`R_Z(\psi).R_X(\theta).R_Y(\phi)`$ | Cardan - Tait - Bryan  |
+-| 19 | axis  | y z x      | Extrinsic   | $`R_X(\psi).R_Z(\theta).R_Y(\phi)`$ | Euler                  |
+-| 20 | axis  | y z y      | Extrinsic   | $`R_Y(\psi).R_Z(\theta).R_Y(\phi)`$ | Cardan - Tait - Bryan  |
+-| 21 | axis  | z x y      | Extrinsic   | $`R_Y(\psi).R_X(\theta).R_Z(\phi)`$ | Euler                  |
+-| 22 | axis  | z x z      | Extrinsic   | $`R_Z(\psi).R_X(\theta).R_Z(\phi)`$ | Cardan - Tait - Bryan  |
+-| 23 | axis  | z y x      | Extrinsic   | $`R_X(\psi).R_Y(\theta).R_Z(\phi)`$ | Euler                  |
+-| 24 | axis  | z y z      | Extrinsic   | $`R_Z(\psi).R_Y(\theta).R_Z(\phi)`$ | Cardan - Tait - Bryan  |
++| 19 | axis  | y z x      | Extrinsic   | $`R_X(\psi).R_Z(\theta).R_Y(\phi)`$ | Cardan - Tait - Bryan  |
++| 20 | axis  | y z y      | Extrinsic   | $`R_Y(\psi).R_Z(\theta).R_Y(\phi)`$ | Euler                  |
++| 21 | axis  | z x y      | Extrinsic   | $`R_Y(\psi).R_X(\theta).R_Z(\phi)`$ | Cardan - Tait - Bryan  |
++| 22 | axis  | z x z      | Extrinsic   | $`R_Z(\psi).R_X(\theta).R_Z(\phi)`$ | Euler                  |
++| 23 | axis  | z y x      | Extrinsic   | $`R_X(\psi).R_Y(\theta).R_Z(\phi)`$ | Cardan - Tait - Bryan  |
++| 24 | axis  | z y z      | Extrinsic   | $`R_Z(\psi).R_Y(\theta).R_Z(\phi)`$ | Euler                  |
+ | 25 | axis  | x y' x''   | Intrinsic   | $`R_X(\phi).R_Y(\theta).R_X(\psi)`$ | Euler                  |
+ | 26 | axis  | x y' z''   | Intrinsic   | $`R_X(\phi).R_Y(\theta).R_Z(\psi)`$ | Cardan - Tait - Bryan  |
+ | 27 | axis  | x z' x''   | Intrinsic   | $`R_X(\phi).R_Z(\theta).R_X(\psi)`$ | Euler                  |
+ | 28 | axis  | x z' y''   | Intrinsic   | $`R_X(\phi).R_Z(\theta).R_Y(\psi)`$ | Cardan - Tait - Bryan  |
+ | 29 | axis  | y x' y''   | Intrinsic   | $`R_Y(\phi).R_X(\theta).R_Y(\psi)`$ | Euler                  |
+ | 30 | axis  | y x' z''   | Intrinsic   | $`R_Y(\phi).R_X(\theta).R_Z(\psi)`$ | Cardan - Tait - Bryan  |
+-| 31 | axis  | y z' x''   | Intrinsic   | $`R_Y(\phi).R_Z(\theta).R_X(\psi)`$ | Euler                  |
+-| 32 | axis  | y z' y''   | Intrinsic   | $`R_Y(\phi).R_Z(\theta).R_Y(\psi)`$ | Cardan - Tait - Bryan  |
+-| 33 | axis  | z x' y''   | Intrinsic   | $`R_Z(\phi).R_X(\theta).R_Y(\psi)`$ | Euler                  |
+-| 34 | axis  | z x' z''   | Intrinsic   | $`R_Z(\phi).R_X(\theta).R_Z(\psi)`$ | Cardan - Tait - Bryan  |
+-| 35 | axis  | z y' x''   | Intrinsic   | $`R_Z(\phi).R_Y(\theta).R_X(\psi)`$ | Euler                  |
+-| 36 | axis  | z y' z''   | Intrinsic   | $`R_Z(\phi).R_Y(\theta).R_Z(\psi)`$ | Cardan - Tait - Bryan  |
++| 31 | axis  | y z' x''   | Intrinsic   | $`R_Y(\phi).R_Z(\theta).R_X(\psi)`$ | Cardan - Tait - Bryan  |
++| 32 | axis  | y z' y''   | Intrinsic   | $`R_Y(\phi).R_Z(\theta).R_Y(\psi)`$ | Euler                  |
++| 33 | axis  | z x' y''   | Intrinsic   | $`R_Z(\phi).R_X(\theta).R_Y(\psi)`$ | Cardan - Tait - Bryan  |
++| 34 | axis  | z x' z''   | Intrinsic   | $`R_Z(\phi).R_X(\theta).R_Z(\psi)`$ | Euler                  |
++| 35 | axis  | z y' x''   | Intrinsic   | $`R_Z(\phi).R_Y(\theta).R_X(\psi)`$ | Cardan - Tait - Bryan  |
++| 36 | axis  | z y' z''   | Intrinsic   | $`R_Z(\phi).R_Y(\theta).R_Z(\psi)`$ | Euler                  |
+ 
+ 
+ où les matrices de rotation autour des trois axes $`X`$, $`Y`$ et $`Z`$ s'écrivent
+@@ -715,13 +715,19 @@ convention utilisée est celle d'AQUA+.
+ La différence entre la convention de xdyn et celle d'AQUA+ est que l'axe $`z`$
+ est ascendant pour AQUA+ et descendant pour xdyn. L'angle de la houle
+ représente bien dans les deux cas une direction de propagation (et non de
+-provenance). Le potentiel des vitesses de la houle est, dans xdyn comme dans
+-AQUA+ :
++provenance). Exprimé avec les coordonnées $`(x,y,z)`$ du repère NED, le potentiel
++des vitesses de la houle est, dans xdyn comme dans AQUA+ :
+ 
+ $`\phi(x,y,z,t) = -\frac{g\eta_a}{\omega}\frac{\cosh(k\cdot(h-z))}
+ {\cosh(k\cdot h)}\cos(k\cdot(x\cdot
+ \cos(\gamma)+ y\cdot \sin(\gamma))-\omega\cdot t+\phi)`$
+ 
++Avec les coordonnées $`(x,y_a,z_a)=(x,-y,-z)`$ d'un repère *z vers le haut* et *y
++vers bâbord*, la même expression s'écrit $`\cosh(k\cdot(h+z_a))`$ et
++$`\cos(k\cdot(x\cdot\cos(\gamma) - y_a\cdot\sin(\gamma))-\omega\cdot t+\phi)`$ :
++une houle de direction $`\gamma`$ arrive sur un navire de cap $`\psi`$ avec
++l'incidence AQUA+ $`\beta=\psi-\gamma`$.
++
+ Toutes les données issues des fichiers HDB sont données en
+ convention *z vers le haut* : par conséquent, il faut effectuer un changement de
+ repère (rotation de $`\pi`$ autour de l'axe $`X`$) pour les mettre dans le repère
+@@ -1183,8 +1189,8 @@ Les différentes positions du navire par rapport à la houle sont décrites comm
+ - $`\gamma - \psi = 0^\circ`$ : navire dos à la houle, houle de l'arrière
+ - $`0^\circ < \gamma - \psi < 90^\circ`$ : Houle venant de bâbord arrière
+ - $`\gamma - \psi = 90^\circ`$ : Houle venant de bâbord
+-- $`90^\circ < \gamma - \psi < 180^\circ`$ : Houle venant de tribord arrière
++- $`90^\circ < \gamma - \psi < 180^\circ`$ : Houle venant de bâbord avant
+ - $`\gamma - \psi = 180^\circ`$: navire cap à la houle, houle de l'avant
+ - $`180^\circ < \gamma - \psi < 270^\circ`$ : Houle venant de tribord avant
+ - $`\gamma - \psi = 270^\circ`$ : Houle venant de tribord
+-- $`270^\circ < \gamma - \psi < 360^\circ`$ : Houle venant de bâbord avant
++- $`270^\circ < \gamma - \psi < 360^\circ`$ : Houle venant de tribord arrière
