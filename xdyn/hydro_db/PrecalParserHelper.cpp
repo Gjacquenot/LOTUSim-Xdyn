@@ -115,6 +115,11 @@ public:
                 }
             }
         }
+        // A block is only stored when the next title starts.
+        if (not(current_rao.title_line.empty())) {
+            raos.push_back(current_rao);
+            current_rao = RAO();
+        }
     }
     std::vector<RAO> get_raos() const
     {
@@ -236,9 +241,16 @@ private:
 
     void new_section(const std::string& section_title)
     {
+        // A vector is only stored when the next one starts: without this, the last vector of a
+        // section would land in the next section.
+        if (not(current_vector_value.first.empty())) {
+            current_section.vector_values[current_vector_value.first] = current_vector_value.second;
+            current_vector_value = {};
+        }
         if (not(current_section.title.empty())) {
             parsed_sections.push_back(current_section);
         }
+        current_section = Section();
         current_section.title = section_title;
     }
 
