@@ -25,9 +25,9 @@ TEST_F(DiffractionInterpolatorTest, example)
     module = radiation.interpolate_module(k, 125.0, 30.0 / 180.0 * PI);
     ASSERT_NEAR(9.067188E+02, module, 1E-9);
     double phase = radiation.interpolate_phase(k, 64.0, 0.0);
-    ASSERT_NEAR(-3.659612E+00, phase, 1E-9);
+    ASSERT_NEAR(2.088816E+00, phase, 1E-9);
     phase = radiation.interpolate_phase(k, 125.0, 30.0 / 180.0 * PI);
-    ASSERT_NEAR(-3.693859E+00, phase, 1E-9);
+    ASSERT_NEAR(2.123063E+00, phase, 1E-9);
 }
 
 TEST_F(DiffractionInterpolatorTest, example_deprecated_aquaplus_format)
@@ -42,7 +42,7 @@ TEST_F(DiffractionInterpolatorTest, example_deprecated_aquaplus_format)
     module = radiation.interpolate_module(k, 125.0, 30.0 / 180.0 * PI);
     ASSERT_NEAR(9.067188E+02, module, 1E-9);
     double phase = radiation.interpolate_phase(k, 64.0, 0.0);
-    ASSERT_NEAR(-3.659612E+00, phase, 1E-9);
+    ASSERT_NEAR(2.088816E+00, phase, 1E-9);
     phase = radiation.interpolate_phase(k, 125.0, 30.0 / 180.0 * PI);
-    ASSERT_NEAR(-3.693859E+00, phase, 1E-9);
+    ASSERT_NEAR(2.123063E+00, phase, 1E-9);
 }

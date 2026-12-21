@@ -309,12 +309,12 @@ A sign error between frames moves these points to the wrong side: a z above the 
 | File | Long waves | Result |
 | --- | --- | --- |
 | `test_data/tutorials/big.hdb` | T = 125 s, kL = 0.03 | every limit met within 0.3 % (5 % for FK M); Haskind within 2 % for T ≥ 5.3 s and 10 % for T ≥ 4.9 s, off at 3.5 to 4.7 s |
-| `test_data/tutorials/test_ship.hdb` | T = 125 s, kL = 0.03 | every limit met but one: the sway motion at β = 30° has modulus 0.28 where 0.5 is expected (phases fixed in PR #1, see below) |
-| `test_data/hdb/*.hdb`, `validation/test_ship.hdb` | none, kL ≥ 0.11 (the `test_ship.hdb` there is a 19 m ship, another hull) | radiation and drift checks pass; long-wave limits not checked |
+| `test_data/tutorials/test_ship.hdb` | T = 125 s, kL = 0.03 | every modulus right, every phase wrong (12 failures): the file's phase is −φ − 90° |
+| `test_data/hdb/*.hdb`, `validation/test_ship.hdb` | none, kL ≥ 0.11 | radiation and drift checks pass; long-wave limits not checked |
 | `test_data/tutorials/ONRT_SIMMAN.raodb.ini` | none, kL = 2 | radiation, A∞, excitation sum and drift pass; long-wave limits not checked |
 | `test_data/precal/precal_with_si_unit.raodb.ini` | none | I6 warns: the fixture relabels kN values as N, so A(ω) is 1000 times smaller than A∞ |
 
-`test_data/tutorials/test_ship.hdb` stored φ\_file = −φ − 90°, that is F = \|R\| a cos(ωt − k·x − θ − φ\_file), while xdyn reads sin(k·x − ωt + θ − φ). Its moduli and its frame were right. PR #1 rewrote its Froude-Krylov, diffraction and motion phases as φ = −φ\_file − π/2, left unwrapped: xdyn interpolates phases linearly, so wrapping would add 2π jumps between neighbouring periods or headings. The sway motion modulus left over does not reach xdyn, which reads no motion RAO.
+`test_data/tutorials/test_ship.hdb` stores φ\_file = −φ − 90°, that is F = \|R\| a cos(ωt − k·x − θ − φ\_file), while xdyn reads sin(k·x − ωt + θ − φ). Its moduli and its frame are right. Tutorials 7, 8 and 9 and many unit tests read it; tutorial 8 takes its diffraction table, so that force has the wrong phase. big.hdb, for a ship of the same size, follows xdyn's convention.
 
 ## Summary and pitfalls
 
@@ -339,7 +339,6 @@ Only data from AQUA+/PRECAL\_R databases, and YAML matrices marked `convention z
 | `RadiationDampingForceModel.cpp` | signs of K columns 4–6 in the forward speed correction | wrong heave–pitch and roll couplings at speed |
 | `PrecalParser.cpp` | A(ω), B(ω) left z up while A∞ was converted | 16 coefficients of each matrix with the wrong sign, in radiation and gRPC |
 | `WaveDirectionalSpreading.hpp`, `DiracDirectionalSpreading.hpp`, Python docstring | γ described as coming from | doc only |
-| `test_data/tutorials/test_ship.hdb` | phases in a cos(ωt − φ) convention | tutorial 8's diffraction force had the wrong phase |
 
 ### Upstream doc errors (corrected by `doc_user_fr.patch`)
 
@@ -354,3 +353,4 @@ Only data from AQUA+/PRECAL\_R databases, and YAML matrices marked `convention z
 ### Open questions
 
 - Radiation uses the body-origin velocities while applying its wrench at H; if H is not the origin, the velocities should be transported to H.
+- `test_data/tutorials/test_ship.hdb` follows another phase convention (see Physical checks of a database): fix the file, or keep it as a fixture and say so.

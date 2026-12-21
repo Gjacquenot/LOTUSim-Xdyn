@@ -568,9 +568,9 @@ TEST_F(
         {5.084407E+04, 0.000000E+00, 3.997774E+05, 0.000000E+00, 3.209051E+07, 0.000000E+00};
     // Line in HDB corresponding to phase (first line of section
     // [DIFFRACTION_FORCES_AND_MOMENTS]/[INCIDENCE_DFFM_PH_001]   0.000000)
-    // -4.356733E-01 -3.141592E+00 -7.318757E-01 -3.141592E+00 -7.351897E-01 -3.141592E+00
+    // -1.135123E+00  1.570796E+00 -8.389206E-01  1.570796E+00 -8.356066E-01  1.570796E+00
     const std::vector<double> phase =
-        {-4.356733E-01, -3.141592E+00, -7.318757E-01, -3.141592E+00, -7.351897E-01, -3.141592E+00};
+        {-1.135123E+00, 1.570796E+00, -8.389206E-01, 1.570796E+00, -8.356066E-01, 1.570796E+00};
 
     ASSERT_DOUBLE_EQ(module[0] * sin(-phase[0]), tau.X());
     ASSERT_DOUBLE_EQ(-module[1] * sin(-phase[1]), tau.Y());  // Z is down for X-DYN and up for AQUA+
@@ -602,29 +602,16 @@ TEST_F(
     const std::vector<double> module =
         {8.567009E+04, 3.284304E+05, 5.820626E+05, 1.460688E+06, 3.140660E+07, 2.301511E+07};
     // Line in HDB corresponding to phase (first line of section
-    // [DIFFRACTION_FORCES_AND_MOMENTS]/[INCIDENCE_DFFM_PH_001]   30.00000) -3.648122E+00
-    // -1.024846E+00 -3.096606E+00 -9.037307E-01 -2.946067E+00 -9.861086E-01
+    // [DIFFRACTION_FORCES_AND_MOMENTS]/[INCIDENCE_DFFM_PH_001]   30.00000) 2.077326E+00
+    // -5.459499E-01  1.525810E+00 -6.670656E-01  1.375271E+00 -5.846877E-01
     const std::vector<double> phase =
-        {-3.648122E+00, -1.024846E+00, -3.096606E+00, -9.037307E-01, -2.946067E+00, -9.861086E-01};
-    // Interpolating at 30 deg leaves a rounding-level weight on the neighbouring heading.
-    ASSERT_SMALL_RELATIVE_ERROR(module[0] * sin(-phase[0]), tau.X(), 1E-12);
-    ASSERT_SMALL_RELATIVE_ERROR(
-        -module[1] * sin(-phase[1]),
-        tau.Y(),
-        1E-12);  // Z is down for X-DYN and up for AQUA+
-    ASSERT_SMALL_RELATIVE_ERROR(
-        -module[2] * sin(-phase[2]),
-        tau.Z(),
-        1E-12);  // Z is down for X-DYN and up for AQUA+
-    ASSERT_SMALL_RELATIVE_ERROR(module[3] * sin(-phase[3]), tau.K(), 1E-12);
-    ASSERT_SMALL_RELATIVE_ERROR(
-        -module[4] * sin(-phase[4]),
-        tau.M(),
-        1E-12);  // Z is down for X-DYN and up for AQUA+
-    ASSERT_SMALL_RELATIVE_ERROR(
-        -module[5] * sin(-phase[5]),
-        tau.N(),
-        1E-12);  // Z is down for X-DYN and up for AQUA+
+        {2.077326E+00, -5.459499E-01, 1.525810E+00, -6.670656E-01, 1.375271E+00, -5.846877E-01};
+    ASSERT_DOUBLE_EQ(module[0] * sin(-phase[0]), tau.X());
+    ASSERT_DOUBLE_EQ(-module[1] * sin(-phase[1]), tau.Y());  // Z is down for X-DYN and up for AQUA+
+    ASSERT_DOUBLE_EQ(-module[2] * sin(-phase[2]), tau.Z());  // Z is down for X-DYN and up for AQUA+
+    ASSERT_DOUBLE_EQ(module[3] * sin(-phase[3]), tau.K());
+    ASSERT_DOUBLE_EQ(-module[4] * sin(-phase[4]), tau.M());  // Z is down for X-DYN and up for AQUA+
+    ASSERT_DOUBLE_EQ(-module[5] * sin(-phase[5]), tau.N());  // Z is down for X-DYN and up for AQUA+
 }
 
 TEST_F(ForceTests, bug_3210_interpolation_in_incidence_no_interpolation_in_period_no_transport)
@@ -652,15 +639,15 @@ TEST_F(ForceTests, bug_3210_interpolation_in_incidence_no_interpolation_in_perio
         (3.209051E+07 + 3.140660E+07) / 2,
         (0.000000E+00 + 2.301511E+07) / 2};
     // Interpolate at 15° using the following lines of the HDB file (see two previous tests):
-    // -4.356733E-01 -3.141592E+00 -7.318757E-01 -3.141592E+00 -7.351897E-01 -3.141592E+00
-    // -3.648122E+00 -1.024846E+00 -3.096606E+00 -9.037307E-01 -2.946067E+00 -9.861086E-01
+    // -1.135123E+00  1.570796E+00 -8.389206E-01  1.570796E+00 -8.356066E-01  1.570796E+00
+    // 2.077326E+00 -5.459499E-01  1.525810E+00 -6.670656E-01  1.375271E+00 -5.846877E-01
     const std::vector<double> phase = {
-        (-4.356733E-01 - 3.648122E+00) / 2,
-        (-3.141592E+00 - 1.024846E+00) / 2,
-        (-7.318757E-01 - 3.096606E+00) / 2,
-        (-3.141592E+00 - 9.037307E-01) / 2,
-        (-7.351897E-01 - 2.946067E+00) / 2,
-        (-3.141592E+00 - 9.861086E-01) / 2};
+        (-1.135123E+00 + 2.077326E+00) / 2,
+        (1.570796E+00 - 5.459499E-01) / 2,
+        (-8.389206E-01 + 1.525810E+00) / 2,
+        (1.570796E+00 - 6.670656E-01) / 2,
+        (-8.356066E-01 + 1.375271E+00) / 2,
+        (1.570796E+00 - 5.846877E-01) / 2};
     ASSERT_DOUBLE_EQ(module[0] * sin(-phase[0]), tau.X());
     ASSERT_DOUBLE_EQ(-module[1] * sin(-phase[1]), tau.Y());  // Z is down for X-DYN and up for AQUA+
     ASSERT_DOUBLE_EQ(-module[2] * sin(-phase[2]), tau.Z());  // Z is down for X-DYN and up for AQUA+
@@ -694,15 +681,15 @@ TEST_F(ForceTests, bug_3210_no_interpolation_in_incidence_interpolation_in_perio
         (3.140660E+07 * (64. - 10) + 2.255748E+06 * (10 - 4)) / (64. - 4.),
         (2.301511E+07 * (64. - 10) + 4.594584E+05 * (10 - 4)) / (64. - 4.)};
     // Interpolate at Tp=10s using the following lines of the HDB file (see two previous tests):
-    // -3.648122E+00 -1.024846E+00 -3.096606E+00 -9.037307E-01 -2.946067E+00 -9.861086E-01
-    // -3.599672E+00  1.559212E+00 -3.206843E+00 -1.435778E+00 -3.338858E+00  1.482617E+00
+    // 2.077326E+00 -5.459499E-01  1.525810E+00 -6.670656E-01  1.375271E+00 -5.846877E-01
+    // 2.028876E+00 -3.130008E+00  1.636047E+00 -1.350179E-01  1.768062E+00 -3.053413E+00
     const std::vector<double> phase = {
-        (-3.648122E+00 * (64. - 10.) - 3.599672E+00 * (10 - 4)) / (64. - 4.),
-        (-1.024846E+00 * (64. - 10.) + 1.559212E+00 * (10 - 4)) / (64. - 4.),
-        (-3.096606E+00 * (64. - 10.) - 3.206843E+00 * (10 - 4)) / (64. - 4.),
-        (-9.037307E-01 * (64. - 10.) - 1.435778E+00 * (10 - 4)) / (64. - 4.),
-        (-2.946067E+00 * (64. - 10.) - 3.338858E+00 * (10 - 4)) / (64. - 4.),
-        (-9.861086E-01 * (64. - 10.) + 1.482617E+00 * (10 - 4)) / (64. - 4.)};
+        (2.077326E+00 * (64. - 10.) + 2.028876E+00 * (10 - 4)) / (64. - 4.),
+        (-5.459499E-01 * (64. - 10.) - 3.130008E+00 * (10 - 4)) / (64. - 4.),
+        (1.525810E+00 * (64. - 10.) + 1.636047E+00 * (10 - 4)) / (64. - 4.),
+        (-6.670656E-01 * (64. - 10.) - 1.350179E-01 * (10 - 4)) / (64. - 4.),
+        (1.375271E+00 * (64. - 10.) + 1.768062E+00 * (10 - 4)) / (64. - 4.),
+        (-5.846877E-01 * (64. - 10.) - 3.053413E+00 * (10 - 4)) / (64. - 4.)};
     const double eps = 1E-6;
     ASSERT_SMALL_RELATIVE_ERROR(module[0] * sin(-phase[0]), tau.X(), eps);
     // Z is down for X-DYN and up for AQUA+
@@ -736,9 +723,9 @@ TEST_F(ForceTests, bug_3210_no_interpolation_in_incidence_no_interpolation_in_pe
         {5.084407E+04, 0.000000E+00, 3.997774E+05, 0.000000E+00, 3.209051E+07, 0.000000E+00};
     // Line in HDB corresponding to phase (first line of section
     // [DIFFRACTION_FORCES_AND_MOMENTS]/[INCIDENCE_DFFM_PH_001]   0.000000)
-    // -4.356733E-01 -3.141592E+00 -7.318757E-01 -3.141592E+00 -7.351897E-01 -3.141592E+00
+    // -1.135123E+00  1.570796E+00 -8.389206E-01  1.570796E+00 -8.356066E-01  1.570796E+00
     const std::vector<double> phase =
-        {-4.356733E-01, -3.141592E+00, -7.318757E-01, -3.141592E+00, -7.351897E-01, -3.141592E+00};
+        {-1.135123E+00, 1.570796E+00, -8.389206E-01, 1.570796E+00, -8.356066E-01, 1.570796E+00};
     const double k = (2 * PI / 4) * (2 * PI / 4) / 9.81;
     const double eps = 1E-5;
     ASSERT_SMALL_RELATIVE_ERROR(module[0] * sin(k - phase[0]), tau.X(), eps);
@@ -784,9 +771,9 @@ TEST_F(
         {5.084407E+04, 0.000000E+00, 3.997774E+05, 0.000000E+00, 3.209051E+07, 0.000000E+00};
     // Line in HDB corresponding to phase (first line of section
     // [DIFFRACTION_FORCES_AND_MOMENTS]/[INCIDENCE_DFFM_PH_001]   0.000000)
-    // -4.356733E-01 -3.141592E+00 -7.318757E-01 -3.141592E+00 -7.351897E-01 -3.141592E+00
+    // -1.135123E+00  1.570796E+00 -8.389206E-01  1.570796E+00 -8.356066E-01  1.570796E+00
     const std::vector<double> phase =
-        {-4.356733E-01, -3.141592E+00, -7.318757E-01, -3.141592E+00, -7.351897E-01, -3.141592E+00};
+        {-1.135123E+00, 1.570796E+00, -8.389206E-01, 1.570796E+00, -8.356066E-01, 1.570796E+00};
     const double k = (2 * PI / 4) * (2 * PI / 4) / 9.81;
     const double eps = 1E-4;
     ASSERT_SMALL_RELATIVE_ERROR(module[0] * sin(k - 2.5 * PI - phase[0]), tau.X(), eps);
@@ -837,15 +824,15 @@ TEST_F(
         (3.140660E+07 * (64. - 10) + 2.255748E+06 * (10 - 4)) / (64. - 4.),
         (2.301511E+07 * (64. - 10) + 4.594584E+05 * (10 - 4)) / (64. - 4.)};
     // Interpolate at Tp=10s using the following lines of the HDB file (see two previous tests):
-    // -3.648122E+00 -1.024846E+00 -3.096606E+00 -9.037307E-01 -2.946067E+00 -9.861086E-01
-    // -3.599672E+00  1.559212E+00 -3.206843E+00 -1.435778E+00 -3.338858E+00  1.482617E+00
+    // 2.077326E+00 -5.459499E-01  1.525810E+00 -6.670656E-01  1.375271E+00 -5.846877E-01
+    // 2.028876E+00 -3.130008E+00  1.636047E+00 -1.350179E-01  1.768062E+00 -3.053413E+00
     const std::vector<double> phase = {
-        (-3.648122E+00 * (64. - 10.) - 3.599672E+00 * (10 - 4)) / (64. - 4.),
-        (-1.024846E+00 * (64. - 10.) + 1.559212E+00 * (10 - 4)) / (64. - 4.),
-        (-3.096606E+00 * (64. - 10.) - 3.206843E+00 * (10 - 4)) / (64. - 4.),
-        (-9.037307E-01 * (64. - 10.) - 1.435778E+00 * (10 - 4)) / (64. - 4.),
-        (-2.946067E+00 * (64. - 10.) - 3.338858E+00 * (10 - 4)) / (64. - 4.),
-        (-9.861086E-01 * (64. - 10.) + 1.482617E+00 * (10 - 4)) / (64. - 4.)};
+        (2.077326E+00 * (64. - 10.) + 2.028876E+00 * (10 - 4)) / (64. - 4.),
+        (-5.459499E-01 * (64. - 10.) - 3.130008E+00 * (10 - 4)) / (64. - 4.),
+        (1.525810E+00 * (64. - 10.) + 1.636047E+00 * (10 - 4)) / (64. - 4.),
+        (-6.670656E-01 * (64. - 10.) - 1.350179E-01 * (10 - 4)) / (64. - 4.),
+        (1.375271E+00 * (64. - 10.) + 1.768062E+00 * (10 - 4)) / (64. - 4.),
+        (-5.846877E-01 * (64. - 10.) - 3.053413E+00 * (10 - 4)) / (64. - 4.)};
     const double k = (2 * PI / 10) * (2 * PI / 10) / 9.81;
     const double eps = 1E-4;
     // Careful of the signs: cf. bug 3227
@@ -905,15 +892,15 @@ TEST_F(
         (3.209051E+07 + 3.140660E+07) / 2,
         (0.000000E+00 + 2.301511E+07) / 2};
     // Interpolate at 15° using the following lines of the HDB file (see two previous tests):
-    // -4.356733E-01 -3.141592E+00 -7.318757E-01 -3.141592E+00 -7.351897E-01 -3.141592E+00
-    // -3.648122E+00 -1.024846E+00 -3.096606E+00 -9.037307E-01 -2.946067E+00 -9.861086E-01
+    // -1.135123E+00  1.570796E+00 -8.389206E-01  1.570796E+00 -8.356066E-01  1.570796E+00
+    // 2.077326E+00 -5.459499E-01  1.525810E+00 -6.670656E-01  1.375271E+00 -5.846877E-01
     const std::vector<double> phase = {
-        (-4.356733E-01 - 3.648122E+00) / 2,
-        (-3.141592E+00 - 1.024846E+00) / 2,
-        (-7.318757E-01 - 3.096606E+00) / 2,
-        (-3.141592E+00 - 9.037307E-01) / 2,
-        (-7.351897E-01 - 2.946067E+00) / 2,
-        (-3.141592E+00 - 9.861086E-01) / 2};
+        (-1.135123E+00 + 2.077326E+00) / 2,
+        (1.570796E+00 - 5.459499E-01) / 2,
+        (-8.389206E-01 + 1.525810E+00) / 2,
+        (1.570796E+00 - 6.670656E-01) / 2,
+        (-8.356066E-01 + 1.375271E+00) / 2,
+        (1.570796E+00 - 5.846877E-01) / 2};
     ASSERT_DOUBLE_EQ(module[0] * sin(-phase[0]), tau.X());
     ASSERT_DOUBLE_EQ(-module[1] * sin(-phase[1]), tau.Y());  // Z is down for X-DYN and up for AQUA+
     ASSERT_DOUBLE_EQ(-module[2] * sin(-phase[2]), tau.Z());  // Z is down for X-DYN and up for AQUA+

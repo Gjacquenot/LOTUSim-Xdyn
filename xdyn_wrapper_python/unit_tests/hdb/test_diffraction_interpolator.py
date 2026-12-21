@@ -24,9 +24,9 @@ class RaoInterpolatorTest(unittest.TestCase):
         module = radiation.interpolate_module(k, 125.0, 30.0 / 180.0 * np.pi)
         self.assertAlmostEqual(9.067188e02, module, delta=1e-9)
         phase = radiation.interpolate_phase(k, 64.0, 0.0)
-        self.assertAlmostEqual(-3.659612e00, phase, delta=1e-9)
+        self.assertAlmostEqual(2.088816e00, phase, delta=1e-9)
         phase = radiation.interpolate_phase(k, 125.0, 30.0 / 180.0 * np.pi)
-        self.assertAlmostEqual(-3.693859e00, phase, delta=1e-9)
+        self.assertAlmostEqual(2.123063e00, phase, delta=1e-9)
 
 
 if __name__ == "__main__":
