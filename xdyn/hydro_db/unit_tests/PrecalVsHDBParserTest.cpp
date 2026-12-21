@@ -10,23 +10,60 @@
 #include "xdyn/hydro_db/HDBParser.hpp"
 #include "xdyn/hydro_db/PrecalParser.hpp"
 
+// Each pair holds one database in both formats: same frame, same incidences, only the units
+// differ (frequencies for periods, degrees for radians, kN for N). Both parsers must then return
+// the same data through the HydroDBParser interface, which is all the force models see.
 // precal/test_ship.raodb.ini is tutorials/test_ship.hdb rewritten by
-// validation/conventions/hdb_to_precal.py: same frame, same incidences, only the units differ
-// (frequencies for periods, degrees for radians, kN for N). Both parsers must then return the
-// same data through the HydroDBParser interface, which is all the force models see.
+// validation/conventions/hdb_to_precal.py, and hdb/ONRT_SIMMAN.hdb is
+// tutorials/ONRT_SIMMAN.raodb.ini rewritten by validation/conventions/precal_to_hdb.py.
+
+struct SameDatabase {
+    std::string name;
+    std::string hdb;
+    std::string precal;
+    // True when the PRECAL_R file was written from the .hdb file: its infinite-frequency added
+    // mass is then the HDB parser's stand-in, the added mass at the shortest period. The other
+    // way round, an .hdb file has nowhere to keep PRECAL_R's infinite-frequency added mass.
+    bool precal_infinite_frequency_added_mass_comes_from_hdb;
+};
+
+class PrecalVsHDBParserComparison : public ::testing::TestWithParam<SameDatabase> {
+protected:
+    HDBParser hdb() const
+    {
+        return HDBParser::from_string(test_data::read(GetParam().hdb));
+    }
+
+    PrecalParser precal() const
+    {
+        return PrecalParser::from_string(test_data::read(GetParam().precal));
+    }
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    SameDatabase,
+    PrecalVsHDBParserComparison,
+    ::testing::Values(
+        SameDatabase{"test_ship", "tutorials/test_ship.hdb", "precal/test_ship.raodb.ini", true},
+        SameDatabase{
+            "ONRT_SIMMAN",
+            "hdb/ONRT_SIMMAN.hdb",
+            "tutorials/ONRT_SIMMAN.raodb.ini",
+            false}),
+    [](const ::testing::TestParamInfo<SameDatabase>& info) { return info.param.name; });
 
 namespace {
-HDBParser hdb()
+HDBParser test_ship_hdb()
 {
     return HDBParser::from_string(test_data::read("tutorials/test_ship.hdb"));
 }
 
-PrecalParser precal()
+PrecalParser test_ship_precal()
 {
     return PrecalParser::from_string(test_data::read("precal/test_ship.raodb.ini"));
 }
 
-// The fixture holds 10 significant digits and the unit conversions round, so the values agree
+// The fixtures hold 10 significant digits and the unit conversions round, so the values agree
 // to a few ulps, not bit for bit.
 ::testing::AssertionResult same(const double expected, const double actual)
 {
@@ -67,12 +104,12 @@ void expect_same(
 }
 }  // namespace
 
-TEST_F(PrecalVsHDBParserTest, forward_speed)
+TEST_P(PrecalVsHDBParserComparison, forward_speed)
 {
     EXPECT_DOUBLE_EQ(hdb().get_forward_speed(), precal().get_forward_speed());
 }
 
-TEST_F(PrecalVsHDBParserTest, angular_frequencies)
+TEST_P(PrecalVsHDBParserComparison, angular_frequencies)
 {
     expect_same(
         hdb().get_angular_frequencies(),
@@ -81,10 +118,13 @@ TEST_F(PrecalVsHDBParserTest, angular_frequencies)
 }
 
 // An .hdb file has no infinite-frequency added mass: the HDB parser returns the one at the
-// shortest period, and the fixture writes that matrix in the PRECAL_R section. Both must then
-// leave the AQUA+ frame the same way.
-TEST_F(PrecalVsHDBParserTest, infinite_frequency_added_mass)
+// shortest period. Where the PRECAL_R file holds that matrix, both parsers must leave the AQUA+
+// frame the same way.
+TEST_P(PrecalVsHDBParserComparison, infinite_frequency_added_mass)
 {
+    if (not(GetParam().precal_infinite_frequency_added_mass_comes_from_hdb)) {
+        GTEST_SKIP() << "the .hdb file cannot hold PRECAL_R's infinite-frequency added mass";
+    }
     const Eigen::Matrix<double, 6, 6> expected = hdb().get_added_mass();
     const Eigen::Matrix<double, 6, 6> actual = precal().get_added_mass();
     for (int i = 0; i < 6; ++i) {
@@ -94,7 +134,7 @@ TEST_F(PrecalVsHDBParserTest, infinite_frequency_added_mass)
     }
 }
 
-TEST_F(PrecalVsHDBParserTest, added_mass_coefficients)
+TEST_P(PrecalVsHDBParserComparison, added_mass_coefficients)
 {
     const auto h = hdb();
     const auto p = precal();
@@ -108,7 +148,7 @@ TEST_F(PrecalVsHDBParserTest, added_mass_coefficients)
     }
 }
 
-TEST_F(PrecalVsHDBParserTest, radiation_damping_coefficients)
+TEST_P(PrecalVsHDBParserComparison, radiation_damping_coefficients)
 {
     const auto h = hdb();
     const auto p = precal();
@@ -126,8 +166,8 @@ TEST_F(PrecalVsHDBParserTest, radiation_damping_coefficients)
 // with the AQUA+ sign, so this fails if only one parser converts them.
 TEST_F(PrecalVsHDBParserTest, added_mass_coupling_terms_are_in_xdyn_frame)
 {
-    const auto h = hdb();
-    const auto p = precal();
+    const auto h = test_ship_hdb();
+    const auto p = test_ship_precal();
     // At 4 s the .hdb file holds A(2,4) = -1.298266E+06, which the rotation by pi about x
     // flips, and A(3,5) = 6.872522E+07, which it keeps.
     EXPECT_TRUE(same(1.298266E+06, h.get_added_mass_coeff(1, 3).back()));
@@ -136,7 +176,7 @@ TEST_F(PrecalVsHDBParserTest, added_mass_coupling_terms_are_in_xdyn_frame)
     EXPECT_TRUE(same(6.872522E+07, p.get_added_mass_coeff(2, 4).back()));
 }
 
-TEST_F(PrecalVsHDBParserTest, diffraction)
+TEST_P(PrecalVsHDBParserComparison, diffraction)
 {
     const auto h = hdb();
     const auto p = precal();
@@ -166,7 +206,7 @@ TEST_F(PrecalVsHDBParserTest, diffraction)
         "diffraction phase");
 }
 
-TEST_F(PrecalVsHDBParserTest, froude_krylov)
+TEST_P(PrecalVsHDBParserComparison, froude_krylov)
 {
     const auto h = hdb();
     const auto p = precal();
@@ -196,7 +236,7 @@ TEST_F(PrecalVsHDBParserTest, froude_krylov)
         "Froude-Krylov phase");
 }
 
-TEST_F(PrecalVsHDBParserTest, wave_drift)
+TEST_P(PrecalVsHDBParserComparison, wave_drift)
 {
     const auto h = hdb();
     const auto p = precal();
@@ -209,7 +249,7 @@ TEST_F(PrecalVsHDBParserTest, wave_drift)
 // must sort them and move the values with them, where the HDB parser reads them sorted.
 TEST_F(PrecalVsHDBParserTest, incidences_are_sorted_with_their_values)
 {
-    const auto p = precal();
+    const auto p = test_ship_precal();
     const auto psis = p.get_diffraction_module_psis();
     ASSERT_EQ(2, psis.size());
     EXPECT_DOUBLE_EQ(0.0, psis[0]);
