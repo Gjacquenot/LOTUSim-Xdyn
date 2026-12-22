@@ -3,6 +3,9 @@
 
 The method is a fit to steady towing-tank data. Calling it at each time step is quasi-steady:
 it gives running trim, sinkage and resistance, not slamming or the response to waves.
+Savitsky gives no pitch damping, and without it the model porpoises at any speed worth planing
+at. It is taken from the momentum shed at the transom, as in O. M. Faltinsen, "Hydrodynamics
+of high-speed marine vehicles", 2005, section 9.4.1.
 
 xdyn's YAML, under `external forces`:
 
@@ -26,6 +29,11 @@ xdyn's YAML, under `external forces`:
 
 With `lift: dynamic`, keep a hydrostatic model in xdyn: only the speed-dependent part of the
 lift is added. The model includes the drag, so do not add a resistance curve on top of it.
+
+The hull is symmetric and runs straight: there is no sway force, roll or yaw moment, so a boat
+that is free to turn also needs a manoeuvring model.
+
+Serve it with `uv run python examples/force/savitsky_planing.py`, from xdyn_grpc/.
 """
 
 import logging
@@ -44,6 +52,7 @@ LOGGER = logging.getLogger("savitsky")
 TRIM_RANGE_DEG = (2.0, 15.0)
 MAX_LAMBDA = 4.0
 MAX_BEAM_FROUDE = 13.0
+LEVEL_TRIM = math.radians(0.1)
 
 
 @dataclass(frozen=True)
@@ -83,6 +92,8 @@ def parse_hull(parameters: str) -> Hull:
     """Read the YAML xdyn forwards: the whole entry of this model."""
     node = yaml.safe_load(parameters)
     lift = node.get("lift", "dynamic")
+    if not 0 < _quantity(node["deadrise"], "deg") < 45:
+        raise ValueError("'deadrise' lies between 0 and 45 deg, both excluded")
     if lift not in ("dynamic", "total"):
         raise ValueError(f"'lift' is 'dynamic' or 'total', not '{lift}'")
     point = node["transom keel point in body frame"]
@@ -108,12 +119,17 @@ def mean_wetted_length_to_beam(hull: Hull, draft: float, trim: float) -> float:
     """Return lambda from the draft of the keel at the transom and the trim of the keel."""
     if draft <= 0:
         return 0.0
-    keel = min(draft / math.sin(trim), hull.max_wetted_length)
+    keel = draft / math.sin(trim)
     chine = max(keel - hull.beam * math.tan(hull.deadrise) / (math.pi * math.tan(trim)), 0.0)
-    return (keel + chine) / (2 * hull.beam)
+    # The hull's length caps each one: the chines stay wet when the keel length exceeds it.
+    return (min(keel, hull.max_wetted_length) + min(chine, hull.max_wetted_length)) / (
+        2 * hull.beam
+    )
 
 
-def lift_coefficient(hull: Hull, trim: float, lam: float, froude: float, planing_trim: float) -> float:
+def lift_coefficient(
+    hull: Hull, trim: float, lam: float, froude: float, planing_trim: float
+) -> float:
     """Return C_L, so that the lift is C_L * rho/2 * V^2 * beam^2.
 
     `trim` sets the buoyant term, which only `total` lift has, and `planing_trim` the dynamic one.
@@ -135,13 +151,26 @@ def pressure_centre(hull: Hull, lam: float, froude: float) -> float:
 def friction(hull: Hull, speed: float, trim: float, lam: float) -> float:
     """Return the viscous drag of the wetted bottom, along the keel."""
     dynamic = 0.012 * math.degrees(trim) ** 1.1 * math.sqrt(lam)
-    slowing = (dynamic - 0.0065 * math.degrees(hull.deadrise) * dynamic**0.6) / (lam * math.cos(trim))
+    slowing = (dynamic - 0.0065 * math.degrees(hull.deadrise) * dynamic**0.6) / (
+        lam * math.cos(trim)
+    )
     bottom_speed = speed * math.sqrt(max(1 - slowing, 0.0))
     # ITTC-57 diverges as the Reynolds number approaches 100, far below any planing hull.
     reynolds = max(bottom_speed * lam * hull.beam / hull.nu, 1e5)
     coefficient = 0.075 / (math.log10(reynolds) - 2) ** 2 + hull.roughness
     area = lam * hull.beam**2 / math.cos(hull.deadrise)
     return 0.5 * hull.rho * bottom_speed**2 * area * coefficient
+
+
+def transom_added_mass(hull: Hull, draft: float) -> float:
+    """Return the heave added mass per unit length of the transom section (Faltinsen, eq. 9.63)."""
+    beta = hull.deadrise
+    b = beta / math.pi
+    gammas = math.gamma(1.5 - b) / (math.gamma(1 - b) ** 2 * math.gamma(0.5 + b))
+    k = (math.pi / math.sin(beta) * gammas - 1) / math.tan(beta)
+    # The water piles up to pi/2 of the draft (Wagner), until it reaches the chines.
+    wetted = min(math.pi / 2 * max(draft, 0.0), 0.5 * hull.beam * math.tan(beta))
+    return hull.rho * wetted**2 * k
 
 
 def rotation_body_to_ned(qr: float, qi: float, qj: float, qk: float) -> np.ndarray:
@@ -182,8 +211,9 @@ def planing_wrench(
     ramp = min(max((froude - low) / (high - low), 0.0), 1.0)
     weight = ramp * ramp * (3 - 2 * ramp)
 
-    lowest, highest = (math.radians(limit) for limit in TRIM_RANGE_DEG)
-    lam = mean_wetted_length_to_beam(hull, draft, min(max(trim, lowest), highest))
+    highest = math.radians(TRIM_RANGE_DEG[1])
+    # A level or bow-down keel has no intersection with the water ahead of the transom.
+    lam = mean_wetted_length_to_beam(hull, draft, min(max(trim, LEVEL_TRIM), highest))
     observations = {
         "planing_trim": math.degrees(trim),
         "planing_draft": draft,
@@ -211,10 +241,17 @@ def planing_wrench(
     # Friction acts half way up the deadrise, between the keel and the chine.
     viscous_point = pressure_point + hull.beam * math.tan(hull.deadrise) / 4 * hull.keel_normal
 
-    total = pressure + viscous
+    # What rotation adds to the sinking of the transom, relative to the point sampled above.
+    swing = float((rotation @ np.cross(rates, hull.transom - reference))[2])
+    shed = weight * speed * transom_added_mass(hull, draft) * swing * hull.keel_normal
+
+    total = pressure + viscous + shed
     moment = np.cross(pressure_point, pressure) + np.cross(viscous_point, viscous)
+    moment += np.cross(hull.transom, shed)
     observations["planing_lift"] = lift
-    observations["planing_drag"] = lift * math.tan(static_trim) + viscous_drag * math.cos(static_trim)
+    observations["planing_drag"] = lift * math.tan(static_trim) + viscous_drag * math.cos(
+        static_trim
+    )
     return total, moment, observations
 
 
@@ -253,13 +290,20 @@ class ForceModel(force.AbstractForceModel):
             LOGGER.warning(message)
 
     def _check_range(self, observations: dict[str, float]) -> None:
-        if observations["planing_lift"] == 0 or observations["planing_beam_froude"] < self.hull.fade[1]:
+        if (
+            observations["planing_lift"] == 0
+            or observations["planing_beam_froude"] < self.hull.fade[1]
+        ):
             return
         low, high = TRIM_RANGE_DEG
         if not low <= observations["planing_trim"] <= high:
-            self._warn_once("trim", f"trim {observations['planing_trim']:.1f} deg is outside {TRIM_RANGE_DEG}")
+            self._warn_once(
+                "trim", f"trim {observations['planing_trim']:.1f} deg is outside {TRIM_RANGE_DEG}"
+            )
         if observations["planing_lambda"] > MAX_LAMBDA:
-            self._warn_once("lambda", f"lambda {observations['planing_lambda']:.1f} exceeds {MAX_LAMBDA}")
+            self._warn_once(
+                "lambda", f"lambda {observations['planing_lambda']:.1f} exceeds {MAX_LAMBDA}"
+            )
         if observations["planing_beam_froude"] > MAX_BEAM_FROUDE:
             self._warn_once("froude", f"beam Froude number exceeds {MAX_BEAM_FROUDE}")
 

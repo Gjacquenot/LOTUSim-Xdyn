@@ -11,7 +11,7 @@ user-implemented model — and a test client that checks what came back. Run the
 |--------------------|----------------------------------------------------------------|
 | `waves`            | a Python wave model called by xdyn (tutorial 9)                 |
 | `waves_server`     | xdyn's own C++ Airy server, called by the Python client         |
-| `force`            | Python force models: simulation, cosimulation, HDB, PRECAL-R, filtered states (tutorials 10, 13, 14) |
+| `force`            | Python force models: simulation, cosimulation, HDB, PRECAL-R, filtered states (tutorials 10, 13, 14), planing |
 | `wave+force`       | a force model that requests wave data, so it round-trips through xdyn |
 | `cosim`            | xdyn as a gRPC cosimulation server                              |
 | `model_exchange`   | xdyn as a gRPC model-exchange server                            |

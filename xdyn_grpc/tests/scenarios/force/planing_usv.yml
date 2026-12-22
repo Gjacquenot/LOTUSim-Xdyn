@@ -34,7 +34,8 @@ bodies:
         frame: usv
         u: {value: 12, unit: m/s}
         v: {value: 0, unit: m/s}
-        w: {value: 0, unit: m/s}
+        # u tan(theta): no vertical velocity, or the hull starts off climbing.
+        w: {value: 0.629, unit: m/s}
         p: {value: 0, unit: rad/s}
         q: {value: 0, unit: rad/s}
         r: {value: 0, unit: rad/s}
@@ -63,11 +64,24 @@ bodies:
             row 4: [0,0,0,1000,0,0]
             row 5: [0,0,0,0,20000,0]
             row 6: [0,0,0,0,0,8000]
+    # As on a towing carriage: the speed is imposed, and nothing here resists sway, roll or yaw.
     blocked dof:
         from YAML:
           - state: u
             t: [0, 1000]
             value: [12, 12]
+            interpolation: linear
+          - state: v
+            t: [0, 1000]
+            value: [0, 0]
+            interpolation: linear
+          - state: p
+            t: [0, 1000]
+            value: [0, 0]
+            interpolation: linear
+          - state: r
+            t: [0, 1000]
+            value: [0, 0]
             interpolation: linear
     external forces:
       - model: gravity
