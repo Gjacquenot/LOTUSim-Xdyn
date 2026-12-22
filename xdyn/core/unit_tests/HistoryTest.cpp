@@ -462,3 +462,17 @@ TEST_F(HistoryTest, values_before_oldest_should_be_equal_to_oldest)
     h.record(Tmax + 5, a.random<double>());
     ASSERT_DOUBLE_EQ(h(h.get_duration() + 1), h(Tmax));
 }
+
+TEST_F(HistoryTest, trimming_past_several_samples_interpolates_between_the_right_ones)
+{
+    const double Tmax = 1;
+    History h(Tmax);
+    // The first two samples are very close: extrapolating along them would give -1.2e12.
+    h.record(0, 1);
+    h.record(1e-12, 0);
+    h.record(1, 10);
+    // The window now starts at 1.2, past both of them.
+    h.record(2.2, 10);
+    ASSERT_DOUBLE_EQ(Tmax, h.get_duration());
+    ASSERT_DOUBLE_EQ(10, h(Tmax));
+}
