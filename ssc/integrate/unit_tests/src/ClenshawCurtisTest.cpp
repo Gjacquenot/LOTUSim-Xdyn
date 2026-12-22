@@ -49,3 +49,39 @@ TEST_F(ClenshawCurtisTest, radiation_damping)
         ASSERT_NEAR(Kr2(tau), 2. / PI * I.compute_for(tau, 0, 4, EPS), 0.1) << "tau = " << tau;
     }
 }
+
+namespace {
+// Integrals of exp(-x) cos(tau x) and exp(-x) sin(tau x) from 0 to b.
+double damped_cosine(const double tau, const double b)
+{
+    return (exp(-b) * (tau * sin(tau * b) - cos(tau * b)) + 1) / (1 + tau * tau);
+}
+
+double damped_sine(const double tau, const double b)
+{
+    return (tau - exp(-b) * (sin(tau * b) + tau * cos(tau * b))) / (1 + tau * tau);
+}
+
+double damped(const double x)
+{
+    return exp(-x);
+}
+}  // namespace
+
+TEST_F(ClenshawCurtisTest, matches_the_closed_form_from_no_oscillation_to_fast_oscillations)
+{
+    ssc::integrate::ClenshawCurtisCosine C(damped, 0);
+    ssc::integrate::ClenshawCurtisSine S(damped, 0);
+    for (const double tau : {0., 0.1, 1., -7., 30., 200., 1000.}) {
+        EXPECT_NEAR(damped_cosine(tau, 5), C.compute_for(tau, 0, 5, EPS), EPS) << "tau = " << tau;
+        EXPECT_NEAR(damped_sine(tau, 5), S.compute_for(tau, 0, 5, EPS), EPS) << "tau = " << tau;
+    }
+}
+
+TEST_F(ClenshawCurtisTest, empty_interval_gives_zero)
+{
+    ssc::integrate::ClenshawCurtisCosine C(damped, 3);
+    ssc::integrate::ClenshawCurtisSine S(damped, 3);
+    ASSERT_NEAR(0, C.integrate_f(2, 2, EPS), EPS);
+    ASSERT_NEAR(0, S.integrate_f(2, 2, EPS), EPS);
+}

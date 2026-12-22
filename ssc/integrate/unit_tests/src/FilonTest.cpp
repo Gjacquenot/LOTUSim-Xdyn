@@ -57,3 +57,25 @@ TEST_F(FilonTest, radiation_damping_2)
         ASSERT_NEAR(Kr(tau), 2. / PI * I.compute_for(tau, 0, 50, EPS), 1E-4) << "tau = " << tau;
     }
 }
+
+TEST_F(FilonTest, without_oscillation_it_is_a_plain_integral)
+{
+    ssc::integrate::Filon I([](const double x) { return cos(x); }, 0);
+    ASSERT_NEAR(0, I.integrate_f(0, PI, EPS), EPS);
+}
+
+TEST_F(FilonTest, constant_function_from_no_oscillation_to_fast_oscillations)
+{
+    ssc::integrate::Filon I([](const double) { return 3.; }, 0);
+    ASSERT_NEAR(6, I.integrate_f(1, 3, EPS), EPS);
+    for (const double tau : {0.01, 0.5, -0.5, 4., 50., 1000.}) {
+        const double expected = 3 * (sin(tau * 3) - sin(tau * 1)) / tau;
+        EXPECT_NEAR(expected, I.compute_for(tau, 1, 3, EPS), EPS) << "tau = " << tau;
+    }
+}
+
+TEST_F(FilonTest, empty_interval_gives_zero)
+{
+    ssc::integrate::Filon I([](const double x) { return exp(x); }, 2);
+    ASSERT_DOUBLE_EQ(0, I.integrate_f(2, 2, EPS));
+}
