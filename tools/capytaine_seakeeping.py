@@ -404,7 +404,7 @@ def sea(hs: float, peak_period: float, gamma: float, towards: float) -> str:
     return f"""  - model: waves
     discretization:
        n: 64
-       omega min: {{value: {max(1.0, 0.6 * 2 * np.pi / peak_period):.4f}, unit: rad/s}}
+       omega min: {{value: {max(OMEGAS[0], 0.6 * 2 * np.pi / peak_period):.4f}, unit: rad/s}}
        omega max: {{value: {min(OMEGAS[-1], 4 * 2 * np.pi / peak_period):.4f}, unit: rad/s}}
        energy fraction: 0.999
     spectra:
