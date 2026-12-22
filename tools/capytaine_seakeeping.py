@@ -1,0 +1,739 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["capytaine>=3,<4", "numpy"]
+# ///
+"""Make a zero-speed seakeeping simulation for xdyn from a hull mesh, with Capytaine.
+
+    uv run --script tools/capytaine_seakeeping.py OUTDIR
+    uv run --script tools/capytaine_seakeeping.py OUTDIR --xdyn build/x86_64-linux-gnu/bin/xdyn --check
+
+It floats the hull at its equilibrium, solves radiation and diffraction, and writes:
+
+- hull.stl, the input mesh cut into smaller triangles;
+- hull.hdb, added mass, radiation damping and wave forces in the AQUA+ format xdyn reads;
+- sea_state.yml, the simulation, by default in sea state 2 (JONSWAP, Hs 0.3 m, Tp 4 s).
+
+With --xdyn it also runs the simulation and summarises the motions. With --check it first runs
+single regular waves and compares xdyn with the frequency-domain solution of the same data,
+which is how to tell that nothing was lost in the conversion for a new hull.
+
+The defaults are the 10 m hull of test_data/tutorials/planing_usv.stl. The input mesh follows
+xdyn: x forward, y to starboard, z down, in metres, closed, with normals pointing outwards.
+
+Conventions. Capytaine and the .hdb file share one frame (z up, y to port), and xdyn's parser
+turns it into its own. A heading is the direction the waves travel towards, seen from the hull:
+0 deg is a following sea, 180 deg a head sea. Capytaine works in level axes, while xdyn applies
+coefficients in the body frame, so they are rotated by the trim the hull floats at. xdyn
+evaluates a wave force as |H| a sin(k.x - w t + phase_of_the_wave - hdb_phase), which makes
+hdb_phase = -arg(X) for Capytaine's complex force X.
+
+Limits. Linear potential flow at zero forward speed. The viscous roll damping is assumed, not
+measured, and a soft spring stands in for whatever holds the craft's position and heading. Radiation damping is solved up to 9 rad/s, where a small craft still
+has some: xdyn's memory function misses that tail, which shows as a few percent of error near
+the natural periods.
+"""
+
+import argparse
+import csv
+import logging
+import subprocess
+import sys
+from pathlib import Path
+
+import capytaine as cpt
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[1]
+BODY = "usv"
+# From z down, y to starboard to z up, y to port, for forces, moments and motions alike.
+FLIP = np.diag([1.0, -1.0, -1.0, 1.0, -1.0, -1.0])
+DOFS = ("Surge", "Sway", "Heave", "Roll", "Pitch", "Yaw")
+# Dense where a small craft responds, and ascending periods once reversed.
+OMEGAS = np.concatenate([np.arange(0.4, 4.0, 0.2), np.arange(4.0, 9.01, 0.4)]).round(3)
+HEADINGS = np.arange(0.0, 180.1, 15.0)
+
+
+# ---------------------------------------------------------------------------- hull geometry
+
+
+def read_stl(path: Path) -> np.ndarray:
+    """Return the triangles of an ASCII STL file, shaped (n, 3, 3)."""
+    points = [
+        line.split()[1:4]
+        for line in path.read_text().splitlines()
+        if line.strip().startswith("vertex")
+    ]
+    if not points or len(points) % 3:
+        raise SystemExit(f"{path}: no triangles, is it an ASCII STL?")
+    return np.array(points, float).reshape(-1, 3, 3)
+
+
+def write_stl(path: Path, triangles: np.ndarray) -> None:
+    with path.open("w") as f:
+        f.write("solid hull\n")
+        for a, b, c in triangles:
+            n = np.cross(b - a, c - a)
+            n /= np.linalg.norm(n)
+            f.write(f"facet normal {n[0]:.6f} {n[1]:.6f} {n[2]:.6f}\n outer loop\n")
+            for p in (a, b, c):
+                f.write(f"  vertex {p[0]:.6f} {p[1]:.6f} {p[2]:.6f}\n")
+            f.write(" endloop\nendfacet\n")
+        f.write("endsolid hull\n")
+
+
+def refine(triangles: np.ndarray, size: float) -> np.ndarray:
+    """Halve the longest edge of each triangle until none exceeds `size`.
+
+    Splitting by edge length alone treats both triangles sharing an edge alike, so the mesh
+    stays closed.
+    """
+    done, todo = [], list(triangles)
+    while todo:
+        t = todo.pop()
+        lengths = [np.linalg.norm(t[(i + 1) % 3] - t[i]) for i in range(3)]
+        i = int(np.argmax(lengths))
+        if lengths[i] <= size:
+            done.append(t)
+            continue
+        a, b, c = t[i], t[(i + 1) % 3], t[(i + 2) % 3]
+        middle = (a + b) / 2
+        todo += [np.array([a, middle, c]), np.array([middle, b, c])]
+    return np.array(done)
+
+
+def clip_below_water(triangles: np.ndarray) -> np.ndarray:
+    """Return the part of the surface under z = 0 (z up)."""
+    wetted = []
+    for t in triangles:
+        polygon = []
+        for i in range(3):
+            p, q = t[i], t[(i + 1) % 3]
+            if p[2] <= 0:
+                polygon.append(p)
+            if (p[2] < 0 < q[2]) or (q[2] < 0 < p[2]):
+                polygon.append(p + (q - p) * p[2] / (p[2] - q[2]))
+        wetted += [
+            np.array([polygon[0], polygon[i], polygon[i + 1]]) for i in range(1, len(polygon) - 1)
+        ]
+    return np.array(wetted)
+
+
+def hydrostatics(wetted: np.ndarray) -> dict:
+    """Integrate over the wetted surface: displaced volume, buoyancy centre and waterplane.
+
+    Every integrand vanishes on the waterplane or is moved onto the hull by the divergence
+    theorem, so no lid is needed. The edge midpoints integrate quadratics exactly.
+    """
+    normals = np.cross(wetted[:, 1] - wetted[:, 0], wetted[:, 2] - wetted[:, 0]) / 2
+    middles = (wetted + np.roll(wetted, -1, axis=1)) / 2
+    x, y, z = middles[..., 0], middles[..., 1], middles[..., 2]
+
+    def flux(f):
+        return float(np.sum(f.mean(axis=1) * normals[:, 2]))
+
+    volume = flux(z)
+    return {
+        "volume": volume,
+        "xb": flux(x * z) / volume,
+        "zb": flux(z * z / 2) / volume,
+        "area": -flux(np.ones_like(x)),
+        "sx": -flux(x),
+        "sy": -flux(y),
+        "ixx": -flux(y * y),
+        "iyy": -flux(x * x),
+    }
+
+
+def placed(triangles_from_cog: np.ndarray, height: float, trim: float) -> np.ndarray:
+    """Put the centre of gravity `height` above the water, bow up by `trim` (z up, y to port)."""
+    c, s = np.cos(trim), np.sin(trim)
+    rotation = np.array([[c, 0, -s], [0, 1, 0], [s, 0, c]])
+    return triangles_from_cog @ rotation.T + np.array([0, 0, height])
+
+
+def float_hull(triangles_from_cog: np.ndarray, volume: float) -> tuple[float, float]:
+    """Return the height of the centre of gravity and the trim at which the hull floats."""
+
+    def residual(q):
+        h = hydrostatics(clip_below_water(placed(triangles_from_cog, *q)))
+        return np.array([h["volume"] - volume, h["xb"]])
+
+    # Start with the mesh's middle height at the water, level.
+    z = triangles_from_cog[..., 2]
+    q = np.array([-(z.max() + z.min()) / 2, 0.0])
+    for _ in range(60):
+        r = residual(q)
+        if abs(r[0]) < 1e-6 * volume and abs(r[1]) < 1e-5:
+            return float(q[0]), float(q[1])
+        step = 1e-5
+        jacobian = np.column_stack([(residual(q + e) - r) / step for e in np.eye(2) * step])
+        q = q - np.clip(np.linalg.solve(jacobian, r), [-0.1, -0.05], [0.1, 0.05])
+    raise SystemExit(
+        "no floating equilibrium found: check the mass, the centre of gravity and the mesh"
+    )
+
+
+# ---------------------------------------------------------------------------- hydrodynamics
+
+
+def solve_hydrodynamics(wetted: np.ndarray, cog_height: float, rho: float, g: float) -> dict:
+    vertices = wetted.reshape(-1, 3)
+    faces = np.arange(len(vertices)).reshape(-1, 3)
+    mesh = cpt.Mesh(vertices=vertices, faces=faces[:, [0, 1, 2, 2]], name=BODY).merged()
+    centre = (0.0, 0.0, cog_height)
+    # The lid removes the irregular frequencies a surface-piercing hull would otherwise show.
+    body = cpt.FloatingBody(
+        mesh=mesh,
+        lid_mesh=mesh.generate_lid(),
+        dofs=cpt.rigid_body_dofs(rotation_center=centre),
+        name=BODY,
+    )
+    solver = cpt.BEMSolver()
+    common = {"body": body, "rho": rho, "g": g}
+
+    def matrices(results):
+        a, b = np.zeros((6, 6)), np.zeros((6, 6))
+        for result in results:
+            j = DOFS.index(result.radiating_dof)
+            a[:, j] = [result.added_mass[dof] for dof in DOFS]
+            b[:, j] = [result.radiation_damping[dof] for dof in DOFS]
+        return a, b
+
+    def radiation(omega):
+        return matrices(
+            solver.solve_all(
+                [cpt.RadiationProblem(omega=omega, radiating_dof=d, **common) for d in DOFS],
+                progress_bar=False,
+            )
+        )
+
+    added_mass = np.zeros((len(OMEGAS), 6, 6))
+    damping = np.zeros_like(added_mass)
+    diffraction = np.zeros((len(OMEGAS), len(HEADINGS), 6), complex)
+    froude_krylov = np.zeros_like(diffraction)
+    for i, omega in enumerate(OMEGAS):
+        print(
+            f"\r  solving omega = {omega:4.1f} rad/s ({i + 1}/{len(OMEGAS)})",
+            end="",
+            file=sys.stderr,
+            flush=True,
+        )
+        added_mass[i], damping[i] = radiation(omega)
+        problems = [
+            cpt.DiffractionProblem(omega=omega, wave_direction=float(np.radians(b)), **common)
+            for b in HEADINGS
+        ]
+        for j, (problem, result) in enumerate(
+            zip(problems, solver.solve_all(problems, progress_bar=False, _check_wavelength=False))
+        ):
+            diffraction[i, j] = [result.forces[dof] for dof in DOFS]
+            fk = cpt.bem.airy_waves.froude_krylov_force(problem)
+            froude_krylov[i, j] = [fk[dof] for dof in DOFS]
+    print(file=sys.stderr)
+    infinite, _ = radiation(np.inf)
+    return {
+        "added_mass": added_mass,
+        "damping": damping,
+        "diffraction": diffraction,
+        "froude_krylov": froude_krylov,
+        "added_mass_infinity": (infinite + infinite.T) / 2,
+    }
+
+
+def write_hdb(path: Path, hydro: dict) -> None:
+    periods = 2 * np.pi / OMEGAS
+    order = np.argsort(periods)
+
+    def row(values):
+        return " ".join(f"{v: .8e}" for v in values)
+
+    lines = ["[SOFT] CAPYTAINE", "[FORWARD_SPEED]  0.00", "[List_calculated_periods]"]
+    lines += [f"{periods[i]:.8f}" for i in order]
+    lines += [
+        "[List_calculated_headings]",
+        *(f"{b:.6f}" for b in HEADINGS),
+        "[Added_mass_Radiation_Damping]",
+    ]
+    for name, table in (
+        ("ADDED_MASS_LINE", hydro["added_mass"]),
+        ("DAMPING_TERM", hydro["damping"]),
+    ):
+        for k in range(6):
+            lines.append(f"[{name}_{k + 1}]")
+            lines += [f"{periods[i]:.8f} {row(table[i, k])}" for i in order]
+    for section, tag, table in (
+        ("DIFFRACTION_FORCES_AND_MOMENTS", "DFFM", hydro["diffraction"]),
+        ("FROUDE-KRYLOV_FORCES_AND_MOMENTS", "FKFM", hydro["froude_krylov"]),
+    ):
+        # xdyn interpolates the phase linearly, so it must not jump by 2 pi between neighbours.
+        phase = -np.angle(table)
+        phase = np.unwrap(phase[::-1], axis=1)[::-1]  # from the longest period, along periods
+        phase = np.unwrap(phase, axis=0)
+        for kind, values in (("MOD", np.abs(table)), ("PH", phase)):
+            lines.append(f"[{section}]" if kind == "MOD" else None)
+            for j, heading in enumerate(HEADINGS):
+                lines.append(f"[INCIDENCE_{tag}_{kind}_{j + 1:03d}]  {heading:.6f}")
+                lines += [f"{periods[i]:.8f} {row(values[i, j])}" for i in order]
+    path.write_text("\n".join(line for line in lines if line is not None) + "\n")
+
+
+def in_body_axes(hydro: dict, trim: float) -> dict:
+    """Rotate everything solved in level axes into the hull's, which are bow up by `trim` at rest.
+
+    xdyn applies the coefficients in the body frame, and the mesh keeps the keel as its x axis.
+    """
+    c, s = np.cos(trim), np.sin(trim)
+    block = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+    t = np.zeros((6, 6))
+    t[:3, :3] = t[3:, 3:] = block
+    vectors = ("diffraction", "froude_krylov")
+    return {key: value @ t.T if key in vectors else t @ value @ t.T for key, value in hydro.items()}
+
+
+# ---------------------------------------------------------------------------- the simulation
+
+
+def matrix_yaml(m: np.ndarray, indent: str) -> str:
+    return "\n".join(
+        f"{indent}row {i + 1}: [{', '.join(f'{v:.6g}' for v in row)}]" for i, row in enumerate(m)
+    )
+
+
+def scenario(case: dict, waves: str, held: str = "") -> str:
+    """Return the YAML, with the velocities named in `held`, among uvwpqr, fixed at zero."""
+    calculation_point = """        calculation point in body frame:
+            x: {value: 0, unit: m}
+            y: {value: 0, unit: m}
+            z: {value: 0, unit: m}"""
+    zero = "{value: 0, unit: m}"
+    cog = case["cog_mesh"]
+    hold = ""
+    if held:
+        hold = "    blocked dof:\n        from YAML:\n" + "".join(
+            f"          - state: {s}\n            t: [0, 10000]\n            value: [0, 0]\n            interpolation: linear\n"
+            for s in held
+        )
+    return f"""# Written by tools/capytaine_seakeeping.py.
+rotations convention: [psi, theta', phi'']
+
+environmental constants:
+    g: {{value: {case["g"]}, unit: m/s^2}}
+    rho: {{value: {case["rho"]}, unit: kg/m^3}}
+    nu: {{value: 1.18e-6, unit: m^2/s}}
+environment models:
+{waves}
+bodies:
+  - name: {BODY}
+    mesh: hull.stl
+    # The body frame is at the centre of gravity, which every coefficient refers to.
+    position of body frame relative to mesh:
+        frame: mesh
+        x: {{value: {cog[0]}, unit: m}}
+        y: {{value: {cog[1]}, unit: m}}
+        z: {{value: {cog[2]}, unit: m}}
+        phi: {{value: 0, unit: rad}}
+        theta: {{value: 0, unit: rad}}
+        psi: {{value: 0, unit: rad}}
+    initial position of body frame relative to NED:
+        frame: NED
+        x: {zero}
+        y: {zero}
+        z: {{value: {-case["cog_height"]:.6f}, unit: m}}
+        phi: {{value: 0, unit: rad}}
+        theta: {{value: {case["trim"]:.8f}, unit: rad}}
+        psi: {{value: 0, unit: rad}}
+    initial velocity of body frame relative to NED:
+        frame: {BODY}
+        u: {{value: 0, unit: m/s}}
+        v: {{value: 0, unit: m/s}}
+        w: {{value: 0, unit: m/s}}
+        p: {{value: 0, unit: rad/s}}
+        q: {{value: 0, unit: rad/s}}
+        r: {{value: 0, unit: rad/s}}
+    dynamics:
+        hydrodynamic forces calculation point in body frame:
+            x: {zero}
+            y: {zero}
+            z: {zero}
+        centre of inertia:
+            frame: {BODY}
+            x: {zero}
+            y: {zero}
+            z: {zero}
+        rigid body inertia matrix at the center of gravity and projected in the body frame:
+{matrix_yaml(case["inertia"], "            ")}
+        # At infinite frequency; the rest of the radiation force is the convolution below.
+        added mass matrix at the center of gravity and projected in the body frame:
+{matrix_yaml(case["added_mass"], "            ")}
+{hold}    external forces:
+      - model: gravity
+      - model: non-linear hydrostatic (fast)
+      - model: non-linear Froude-Krylov
+      - model: diffraction
+        hdb: hull.hdb
+{calculation_point}
+        mirror for 180 to 360: true
+      - model: radiation damping
+        hdb: hull.hdb
+        type of quadrature for cos transform: simpson
+        type of quadrature for convolution: simpson
+        nb of points for retardation function discretization: 100
+        omega min: {{value: 0, unit: rad/s}}
+        omega max: {{value: {OMEGAS[-1]}, unit: rad/s}}
+        tau min: {{value: 0.001, unit: s}}
+        tau max: {{value: 8, unit: s}}
+        output Br and K: false
+{calculation_point}
+      # Potential flow misses the viscous roll damping, which is assumed here. The surge, sway and
+      # yaw terms damp the spring below.
+      - model: linear damping
+        damping matrix at the center of gravity projected in the body frame:
+            frame: {BODY}
+{matrix_yaml(case["viscous"], "            ")}
+      # Nothing else steers the hull, and waves would turn it beam on within a minute, losing the
+      # requested heading. A 30 s spring holds it without restraining the wave-frequency motions.
+      - model: linear stiffness
+        name: position and heading keeping
+        stiffness matrix:
+{matrix_yaml(case["keeping"], "            ")}
+"""
+
+
+def sea(hs: float, peak_period: float, gamma: float, towards: float) -> str:
+    return f"""  - model: waves
+    discretization:
+       n: 64
+       omega min: {{value: {max(1.0, 0.6 * 2 * np.pi / peak_period):.4f}, unit: rad/s}}
+       omega max: {{value: {min(OMEGAS[-1], 4 * 2 * np.pi / peak_period):.4f}, unit: rad/s}}
+       energy fraction: 0.999
+    spectra:
+      - model: airy
+        depth: {{value: 100, unit: m}}
+        seed of the random data generator: 1
+        stretching:
+          delta: 1
+          h: {{unit: m, value: 0}}
+        directional spreading:
+           type: dirac
+           waves propagating to: {{value: {towards}, unit: deg}}
+        spectral density:
+           type: jonswap
+           Hs: {{value: {hs}, unit: m}}
+           Tp: {{value: {peak_period}, unit: s}}
+           gamma: {gamma}
+"""
+
+
+def regular_wave(amplitude: float, omega: float, towards: float) -> str:
+    """One component of known phase: its elevation at the origin is -amplitude * sin(omega t)."""
+    return f"""  - model: waves
+    discretization:
+       n: 1
+       omega min: {{value: {omega}, unit: rad/s}}
+       omega max: {{value: {omega}, unit: rad/s}}
+       energy fraction: 1
+    spectra:
+      - model: airy
+        depth: {{value: 100, unit: m}}
+        seed of the random data generator: none
+        stretching:
+          delta: 1
+          h: {{unit: m, value: 0}}
+        directional spreading:
+           type: dirac
+           waves propagating to: {{value: {towards}, unit: deg}}
+        spectral density:
+           type: dirac
+           omega0: {{value: {omega}, unit: rad/s}}
+           Hs: {{value: {2 * amplitude}, unit: m}}
+"""
+
+
+def simulate(
+    xdyn: Path, folder: Path, name: str, text: str, duration: float, dt: float
+) -> dict[str, np.ndarray]:
+    (folder / f"{name}.yml").write_text(text)
+    command = [
+        str(xdyn.resolve()),
+        f"{name}.yml",
+        "--dt",
+        str(dt),
+        "--tend",
+        str(duration),
+        "-o",
+        f"{name}.csv",
+    ]
+    done = subprocess.run(command, cwd=folder, capture_output=True, text=True)
+    if done.returncode:
+        raise SystemExit(f"xdyn failed on {name}.yml:\n{done.stderr[-3000:]}")
+    with (folder / f"{name}.csv").open(newline="") as f:
+        rows = list(csv.reader(f))
+    values = np.array(rows[1:], float)
+    return {key: values[:, i] for i, key in enumerate(rows[0])}
+
+
+# ------------------------------------------------------------------------------ the check
+
+
+def harmonic(t: np.ndarray, signal: np.ndarray, omega: float, drift: bool) -> complex:
+    """Return the complex amplitude X of signal = Re(X exp(-i omega t)), fitted on the data."""
+    columns = [np.cos(omega * t), np.sin(omega * t), np.ones_like(t)]
+    if drift:
+        columns.append(t)
+    coefficients = np.linalg.lstsq(np.column_stack(columns), signal, rcond=None)[0]
+    return complex(coefficients[0], coefficients[1])
+
+
+def check(xdyn: Path, folder: Path, case: dict, hydro: dict) -> bool:
+    """Compare xdyn in small regular waves with the frequency-domain answer."""
+    amplitude, towards = 0.02, 225.0
+    heading = (-towards) % 360
+    j = int(np.argmin(np.abs(HEADINGS - heading)))
+    wave = amplitude * np.exp(-0.5j * np.pi)  # -amplitude sin(omega t), as Re(wave exp(-i omega t))
+    flip_names = ("x", "y", "z", "phi", "theta", "psi")
+    ok = True
+    print(
+        f"\nCheck in regular waves of amplitude {amplitude} m, heading {heading:.0f} deg seen from the hull."
+    )
+    print(
+        "Each cell is the difference between xdyn and the frequency domain, as a share of the largest"
+    )
+    print(
+        "translation or rotation at that frequency, so that a phase error counts as much as a size error."
+    )
+    print(f"{'period':>7} {'quantity':<22}" + "".join(f"{n:>8}" for n in flip_names))
+
+    def report(period, label, got, expected, limit):
+        nonlocal ok
+        cells = ""
+        for block in (slice(0, 3), slice(3, 6)):
+            scale = np.abs(expected[block]).max()
+            errors = np.abs(got[block] - expected[block]) / scale
+            cells += "".join(f"{e:8.1%}" for e in errors)
+            ok = ok and bool(errors.max() < limit)
+        print(f"{period:6.2f}s {label:<22}{cells}")
+
+    for omega in (3.2, 2.0, 1.4):
+        i = int(np.argmin(np.abs(OMEGAS - omega)))
+        period = 2 * np.pi / omega
+        duration = 24 * period
+        dt = round(min(period / 60, 0.05), 4)
+        waves = regular_wave(amplitude, omega, towards)
+
+        held = simulate(
+            xdyn, folder, "check_held", scenario(case, waves, held="uvwpqr"), 6 * period, dt
+        )
+        last = held["t"] > 2 * period
+        for label, model in (("diffraction force", "diffraction"), ("Froude-Krylov force", None)):
+            names = ("Fx", "Fy", "Fz", "Mx", "My", "Mz")
+            if model:
+                got = np.array(
+                    [
+                        harmonic(
+                            held["t"][last], held[f"{n}({model} {BODY} {BODY})"][last], omega, False
+                        )
+                        for n in names
+                    ]
+                )
+                expected = FLIP @ (hydro["diffraction"][i, j] * wave)
+                report(period, label, got, expected, 0.05)
+            else:
+                # The pressure of the passing wave and the change in buoyancy, together.
+                got = np.array(
+                    [
+                        harmonic(
+                            held["t"][last],
+                            sum(
+                                held[f"{n}({m} {BODY} {BODY})"]
+                                for m in (
+                                    "non-linear Froude-Krylov",
+                                    "non-linear hydrostatic (fast)",
+                                )
+                            )[last],
+                            omega,
+                            False,
+                        )
+                        for n in names
+                    ]
+                )
+                expected = FLIP @ (hydro["froude_krylov"][i, j] * wave)
+                report(period, label, got, expected, 0.10)
+
+        # A hull free in surge and sway drifts, which shifts the phase of the waves it meets, so
+        # no steady state exists to compare. Heave, roll and pitch are checked with those held.
+        free = simulate(xdyn, folder, "check_free", scenario(case, waves, held="uvr"), duration, dt)
+        last = free["t"] > duration - 6 * period
+        moving = [2, 3, 4]
+        got = np.zeros(6, complex)
+        for k in moving:
+            got[k] = harmonic(free["t"][last], free[f"{flip_names[k]}({BODY})"][last], omega, False)
+        system = (
+            -(omega**2) * (case["inertia"] + hydro["added_mass"][i])
+            - 1j * omega * (hydro["damping"][i] + FLIP @ case["viscous"] @ FLIP)
+            + case["stiffness"]
+        )
+        excitation = (hydro["diffraction"][i, j] + hydro["froude_krylov"][i, j]) * wave
+        expected = np.zeros(6, complex)
+        # xdyn's blocked velocities overwrite accelerations without any constraint force, so what
+        # pushes a held motion still reaches the free ones through the coupled added mass.
+        inertial = case["inertia"] + hydro["added_mass_infinity"]
+        reduced = (
+            -(omega**2) * np.eye(3)
+            + np.linalg.solve(inertial, system + omega**2 * inertial)[np.ix_(moving, moving)]
+        )
+        expected[moving] = np.linalg.solve(reduced, np.linalg.solve(inertial, excitation)[moving])
+        report(period, "motion, x y psi held", got, FLIP @ expected, 0.10)
+    print(
+        "check passed"
+        if ok
+        else "check FAILED: a difference exceeds its limit, 5 % for diffraction, 10 % otherwise"
+    )
+    return ok
+
+
+# ------------------------------------------------------------------------------------ main
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("outdir", type=Path)
+    parser.add_argument("--stl", type=Path, default=REPO / "test_data/tutorials/planing_usv.stl")
+    parser.add_argument("--mass", type=float, default=4500.0, help="kg")
+    parser.add_argument(
+        "--cog",
+        type=float,
+        nargs=3,
+        default=(3.5, 0.0, -0.7),
+        metavar=("X", "Y", "Z"),
+        help="centre of gravity in mesh coordinates, z down",
+    )
+    parser.add_argument(
+        "--gyradii",
+        type=float,
+        nargs=3,
+        default=(1.0, 2.5, 2.5),
+        metavar=("KXX", "KYY", "KZZ"),
+        help="m",
+    )
+    parser.add_argument(
+        "--roll-damping", type=float, default=0.07, help="viscous roll damping, share of critical"
+    )
+    parser.add_argument(
+        "--hs", type=float, default=0.3, help="significant wave height, m (sea state 2: 0.1 to 0.5)"
+    )
+    parser.add_argument("--tp", type=float, default=4.0, help="peak period, s")
+    parser.add_argument("--gamma", type=float, default=3.3)
+    parser.add_argument(
+        "--waves-to",
+        type=float,
+        default=225.0,
+        help="direction the waves travel towards, deg from north; the hull heads north",
+    )
+    parser.add_argument("--duration", type=float, default=200.0, help="s")
+    parser.add_argument("--panel", type=float, default=0.3, help="longest triangle edge, m")
+    parser.add_argument("--rho", type=float, default=1025.0)
+    parser.add_argument("--g", type=float, default=9.81)
+    parser.add_argument("--xdyn", type=Path, help="run the simulation with this xdyn")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="compare xdyn with the frequency domain first (needs --xdyn)",
+    )
+    args = parser.parse_args()
+    if args.check and not args.xdyn:
+        parser.error("--check needs --xdyn")
+    if not 1.5 <= args.tp <= 9:
+        parser.error(
+            "--tp must lie between 1.5 and 9 s, the range the frequencies solved here cover"
+        )
+    cog = np.array(args.cog)
+    if abs(cog[1]) > 1e-9:
+        parser.error("the hull is floated without heel, so the centre of gravity must have Y = 0")
+    logging.getLogger("capytaine").setLevel(logging.ERROR)
+
+    args.outdir.mkdir(parents=True, exist_ok=True)
+    triangles = refine(read_stl(args.stl), args.panel)
+    write_stl(args.outdir / "hull.stl", triangles)
+    from_cog = (triangles - cog) * np.array([1.0, -1.0, -1.0])
+    cog_height, trim = float_hull(from_cog, args.mass / args.rho)
+    wetted = clip_below_water(placed(from_cog, cog_height, trim))
+    h = hydrostatics(wetted)
+    bg = cog_height - h["zb"]
+    gm_t, gm_l = h["ixx"] / h["volume"] - bg, h["iyy"] / h["volume"] - bg
+    draught = -wetted[..., 2].min()
+    print(
+        f"floating: draught {draught:.3f} m, trim {np.degrees(trim):.2f} deg bow up, GM {gm_t:.2f} m transverse, {gm_l:.2f} m longitudinal"
+    )
+    if gm_t <= 0:
+        raise SystemExit("the hull is unstable in roll: lower the centre of gravity")
+    if h["sy"] ** 2 > 1e-6 * h["area"] * h["ixx"]:
+        raise SystemExit("the waterplane is not symmetric about the centre plane")
+
+    stiffness = np.zeros((6, 6))
+    weight = args.rho * args.g
+    stiffness[2, 2] = weight * h["area"]
+    stiffness[2, 4] = stiffness[4, 2] = -weight * h["sx"]
+    stiffness[3, 3] = weight * h["volume"] * gm_t
+    stiffness[4, 4] = weight * h["volume"] * gm_l
+    stiffness = in_body_axes({"stiffness": stiffness}, trim)["stiffness"]
+
+    print(f"{len(wetted)} wetted panels")
+    hydro = in_body_axes(solve_hydrodynamics(wetted, cog_height, args.rho, args.g), trim)
+    write_hdb(args.outdir / "hull.hdb", hydro)
+
+    inertia = np.diag([args.mass] * 3 + [args.mass * k**2 for k in args.gyradii])
+    added_mass = FLIP @ hydro["added_mass_infinity"] @ FLIP
+    total = inertia + added_mass
+    i_natural = int(np.argmin(np.abs(OMEGAS - np.sqrt(stiffness[3, 3] / total[3, 3]))))
+    roll_inertia = inertia[3, 3] + hydro["added_mass"][i_natural, 3, 3]
+    viscous = np.zeros((6, 6))
+    keeping = np.zeros((6, 6))
+    for k in (0, 1, 5):
+        viscous[k, k] = total[k, k] / 10
+        keeping[k, k] = total[k, k] * (2 * np.pi / 30) ** 2
+    viscous[3, 3] = 2 * args.roll_damping * np.sqrt(stiffness[3, 3] * roll_inertia)
+
+    case = {
+        "g": args.g,
+        "rho": args.rho,
+        "cog_mesh": [float(c) for c in cog],
+        "cog_height": cog_height,
+        "trim": trim,
+        "inertia": inertia,
+        "added_mass": added_mass,
+        "viscous": viscous,
+        "keeping": keeping,
+        "stiffness": stiffness,
+    }
+    text = scenario(case, sea(args.hs, args.tp, args.gamma, args.waves_to))
+    (args.outdir / "sea_state.yml").write_text(text)
+    print(f"wrote {args.outdir}/hull.stl, hull.hdb and sea_state.yml")
+    if not args.xdyn:
+        return 0
+
+    passed = check(args.xdyn, args.outdir, case, hydro) if args.check else True
+
+    print(f"\nRunning {args.duration:.0f} s in Hs = {args.hs} m, Tp = {args.tp} s...")
+    out = simulate(args.xdyn, args.outdir, "sea_state", text, args.duration, 0.05)
+    keep = out["t"] > min(20.0, args.duration / 4)
+    print(f"{'':>8}{'mean':>10}{'std':>10}{'max from mean':>15}")
+    degrees = 180 / np.pi
+    for name, unit, factor in (
+        ("z", "m", 1),
+        ("phi", "deg", degrees),
+        ("theta", "deg", degrees),
+        ("psi", "deg", degrees),
+    ):
+        s = out[f"{name}({BODY})"][keep] * factor
+        print(
+            f"{name:>5} {unit:<3}{s.mean():9.3f}{s.std():10.3f}{np.abs(s - s.mean()).max():15.3f}"
+        )
+    print(f"time series in {args.outdir}/sea_state.csv")
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
