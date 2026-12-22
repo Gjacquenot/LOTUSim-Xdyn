@@ -4,7 +4,7 @@
 #include <memory>
 #include <sstream>
 
-#include "ssc/interpolation/cubspl.h"
+#include "ssc/interpolation/NotAKnotSpline.hpp"
 
 using namespace ssc::interpolation;
 
@@ -25,47 +25,6 @@ public:
     }
 };
 
-struct Coeff {
-    double a;
-    double b;
-    double c;
-    double d;
-};
-
-std::vector<Coeff> get_coeffs(const std::vector<double>& x, const std::vector<double>& y);
-std::vector<Coeff> get_coeffs(const std::vector<double>& x, const std::vector<double>& y)
-{
-    (void)y;
-    std::vector<Coeff> ret;
-    int* n = new int(int(x.size()));
-    double* tau = new double[*n];
-    double* c = new double[4 * (size_t)*n];
-    int* ibcbeg = new int(0);
-    int* ibcend = new int(0);
-    for (int i = 0; i < *n; ++i) {
-        tau[i] = x[(size_t)i];
-        c[4 * i + 0] = y[(size_t)i];
-        c[4 * i + 1] = 0;
-        c[4 * i + 2] = 0;
-        c[4 * i + 3] = 0;
-    }
-    cubspl_(tau, c, n, ibcbeg, ibcend);
-    for (int i = 0; i < *n - 1; ++i) {
-        Coeff coeff{};
-        coeff.a = c[4 * i + 0];
-        coeff.b = c[4 * i + 1];
-        coeff.c = c[4 * i + 2];
-        coeff.d = c[4 * i + 3];
-        ret.push_back(coeff);
-    }
-    delete[] tau;
-    delete[] c;
-    delete n;
-    delete ibcbeg;
-    delete ibcend;
-    return ret;
-}
-
 class SplineVariableStep::Impl {
 public:
     Impl() : n(0) {}
@@ -74,10 +33,7 @@ public:
         : check_that(VectorsAreTheRightSize(x_, y_)), n(x_.size())
     {
         sort_xs(x_, y_);
-        coeffs = get_coeffs(x, y);
-        for (size_t i = 0; i < n; ++i) {
-            xleft.push_back(x[i]);
-        }
+        segments = not_a_knot_spline(x, y);
     }
 
     void sort_xs(const std::vector<double>& x_, const std::vector<double>& y_)
@@ -92,14 +48,11 @@ public:
         for (size_t i = 0; i < n; ++i) {
             x.push_back(x_[idx[i]]);
             y.push_back(y_[idx[i]]);
-            if (i > 0) {
-                h.push_back(x[i] - x[i - 1]);
-                if (h.back() == 0) {
-                    std::stringstream ss;
-                    ss << "Values of x at index " << idx[i - 1] << " and " << idx[i]
-                       << " are equal (namely, to " << x[i] << ")";
-                    THROW(__PRETTY_FUNCTION__, SplineVariableStepException, ss.str());
-                }
+            if (i > 0 && x[i] == x[i - 1]) {
+                std::stringstream ss;
+                ss << "Values of x at index " << idx[i - 1] << " and " << idx[i]
+                   << " are equal (namely, to " << x[i] << ")";
+                THROW(__PRETTY_FUNCTION__, SplineVariableStepException, ss.str());
             }
         }
     }
@@ -111,9 +64,13 @@ private:
 public:
     std::vector<double> x;
     std::vector<double> y;
-    std::vector<double> h;
-    std::vector<Coeff> coeffs;
-    std::vector<double> xleft;
+    std::vector<CubicSegment> segments;
+
+    // Index of the cubic to evaluate: the last node, and what lies beyond it, take the last one.
+    size_t segment(const size_t idx) const
+    {
+        return std::min(idx, segments.size() - 1);
+    }
 };
 
 std::vector<double> sort(std::vector<double> v);
@@ -143,33 +100,31 @@ SplineVariableStep::SplineVariableStep(
 
 double SplineVariableStep::get_f() const
 {
-    const Coeff coeff = pimpl->coeffs[(size_t)idx];
-    double x_x0 = x0 - pimpl->xleft[(size_t)idx];
-    if ((x_x0 == 0) and ((size_t)idx == (pimpl->xleft.size() - 1))) {
+    // The last node is given back exactly, not to within the rounding of the last cubic.
+    if (x0 == pimpl->x.back()) {
         return pimpl->y.back();
     }
-    return x_x0 * (x_x0 * (x_x0 * coeff.d / 3. + coeff.c) / 2. + coeff.b) + coeff.a;
+    const size_t i = pimpl->segment((size_t)idx);
+    const CubicSegment& s = pimpl->segments[i];
+    const double h = x0 - pimpl->x[i];
+    return h * (h * (h * s.third_derivative / 3. + s.second_derivative) / 2. + s.slope) + s.value;
 }
 
 double SplineVariableStep::get_df(const size_t derivative_order) const
 {
-    const Coeff coeff = pimpl->coeffs[(size_t)idx];
-    const double x_x0 = x0 - pimpl->xleft[(size_t)idx];
+    const size_t i = pimpl->segment((size_t)idx);
+    const CubicSegment& s = pimpl->segments[i];
+    const double h = x0 - pimpl->x[i];
     switch (derivative_order) {
         case 0:
             return get_f();
-            break;
         case 1:
-            return x_x0 * (x_x0 * coeff.d / 2 + coeff.c) + coeff.b;
-            break;
+            return h * (h * s.third_derivative / 2 + s.second_derivative) + s.slope;
         case 2:
-            return x_x0 * coeff.d + coeff.c;
-            break;
+            return h * s.third_derivative + s.second_derivative;
         case 3:
-            return coeff.d;
-            break;
+            return s.third_derivative;
         default:
             return 0;
     }
-    return 0;
 }

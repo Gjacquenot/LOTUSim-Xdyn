@@ -8,16 +8,6 @@ constexpr double EPS = 1E-6;
 
 FilonTest::FilonTest() : a(ssc::random_data_generator::DataGenerator(1221)) {}
 
-/*
-TEST_F(FilonTest, example2)
-{
-    ssc::integrate::Filon I([](const double omega){return omega<=0 ? 0 : log(omega);}, 10*PI);
-    double ten_pi = 10*PI;
-    const double expected = - dsi(&ten_pi) / ten_pi;
-
-    ASSERT_NEAR(expected, I.integrate_f(0,1,EPS), 1E-5);
-}*/
-
 TEST_F(FilonTest, example)
 {
     ssc::integrate::Filon I([](const double omega) { return exp(-omega / 2); }, 100);
@@ -56,4 +46,42 @@ TEST_F(FilonTest, radiation_damping_2)
         const double tau = taus.at(i);
         ASSERT_NEAR(Kr(tau), 2. / PI * I.compute_for(tau, 0, 50, EPS), 1E-4) << "tau = " << tau;
     }
+}
+
+TEST_F(FilonTest, without_oscillation_it_is_a_plain_integral)
+{
+    ssc::integrate::Filon I([](const double x) { return cos(x); }, 0);
+    ASSERT_NEAR(0, I.integrate_f(0, PI, EPS), EPS);
+}
+
+TEST_F(FilonTest, constant_function_from_no_oscillation_to_fast_oscillations)
+{
+    ssc::integrate::Filon I([](const double) { return 3.; }, 0);
+    ASSERT_NEAR(6, I.integrate_f(1, 3, EPS), EPS);
+    for (const double tau : {0.01, 0.5, -0.5, 4., 50., 1000.}) {
+        const double expected = 3 * (sin(tau * 3) - sin(tau * 1)) / tau;
+        EXPECT_NEAR(expected, I.compute_for(tau, 1, 3, EPS), EPS) << "tau = " << tau;
+    }
+}
+
+TEST_F(FilonTest, empty_interval_gives_zero)
+{
+    ssc::integrate::Filon I([](const double x) { return exp(x); }, 2);
+    ASSERT_DOUBLE_EQ(0, I.integrate_f(2, 2, EPS));
+}
+
+// The end derivatives of these are not zero, unlike the peaks and decays above.
+TEST_F(FilonTest, function_whose_slope_is_not_zero_at_the_bounds)
+{
+    ssc::integrate::Filon I([](const double x) { return x; }, 0);
+    for (const double tau : {0.5, 10., 100.}) {
+        const double expected = 2 * sin(2 * tau) / tau + (cos(2 * tau) - 1) / (tau * tau);
+        EXPECT_NEAR(expected, I.compute_for(tau, 0, 2, EPS), EPS) << "tau = " << tau;
+    }
+}
+
+TEST_F(FilonTest, reversed_bounds_change_the_sign)
+{
+    ssc::integrate::Filon I([](const double) { return 3.; }, 4);
+    ASSERT_NEAR(-3 * (sin(12.) - sin(4.)) / 4, I.integrate_f(3, 1, EPS), EPS);
 }
