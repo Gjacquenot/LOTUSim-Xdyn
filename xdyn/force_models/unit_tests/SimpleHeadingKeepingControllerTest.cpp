@@ -40,7 +40,9 @@ TEST_F(SimpleHeadingKeepingControllerTest, force_and_torque)
     states.qk.record(0, sin(psi / 2));
     states.r.record(0, 10);
     states.total_inertia = Eigen::Matrix<double, 6, 6>::Zero();
-    states.total_inertia(2, 2) = 4;
+    // The heave mass, which must play no part.
+    states.total_inertia(2, 2) = 100;
+    states.total_inertia(5, 5) = 4;
 
     std::map<std::string, double> commands;
     commands["psi_co"] = 5;
