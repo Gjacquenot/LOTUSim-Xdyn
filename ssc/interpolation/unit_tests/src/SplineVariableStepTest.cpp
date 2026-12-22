@@ -288,3 +288,36 @@ TEST_F(SplineVariableStepTest, bounds_are_inclusive_and_nothing_beyond_them_is)
     EXPECT_THROW(S.f(REF_X.back() + 1E-9), IndexFinderException);
     EXPECT_THROW(S.df(REF_X.back() + 1E-9), IndexFinderException);
 }
+
+TEST_F(SplineVariableStepTest, extrapolates_above_the_last_node_with_the_last_cubic)
+{
+    SplineVariableStep S(REF_X, REF_Y, true);
+    EXPECT_NEAR(-470.41384094181683, S.f(8.5), REF_EPS);
+    EXPECT_NEAR(-474.51777757026451, S.df(8.5), REF_EPS);
+    EXPECT_NEAR(-240.65858986383796, S.df(8.5, 2), REF_EPS);
+    EXPECT_NEAR(-54.005490103534001, S.df(8.5, 3), REF_EPS);
+}
+
+TEST_F(SplineVariableStepTest, has_derivatives_at_the_last_node)
+{
+    SplineVariableStep S(REF_X, REF_Y);
+    EXPECT_NEAR(-174.28606914098322, S.df(7.0), REF_EPS);
+    EXPECT_NEAR(-159.65035470853695, S.df(7.0, 2), REF_EPS);
+    EXPECT_NEAR(-54.005490103534001, S.df(7.0, 3), REF_EPS);
+    SplineVariableStep line({1.0, 5.0}, {2.0, -6.0});
+    EXPECT_NEAR(-2, line.df(5.0), REF_EPS);
+    EXPECT_NEAR(-6, line.f(5.0), REF_EPS);
+}
+
+TEST_F(SplineVariableStepTest, a_single_point_gives_a_constant)
+{
+    SplineVariableStep S({2.0}, {5.0}, true);
+    for (const double q : {-10.0, 2.0, 10.0}) {
+        EXPECT_DOUBLE_EQ(5, S.f(q)) << "q = " << q;
+        EXPECT_DOUBLE_EQ(0, S.df(q)) << "q = " << q;
+        EXPECT_DOUBLE_EQ(0, S.df(q, 2)) << "q = " << q;
+    }
+    SplineVariableStep bounded({2.0}, {5.0});
+    EXPECT_DOUBLE_EQ(5, bounded.f(2.0));
+    EXPECT_THROW(bounded.f(2.1), IndexFinderException);
+}
