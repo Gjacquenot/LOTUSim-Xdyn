@@ -1,5 +1,7 @@
 #include "ssc/interpolation/unit_tests/inc/SplineVariableStepTest.hpp"
 
+#include <cmath>
+
 #include "ssc/interpolation/IndexFinder.hpp"
 #include "ssc/interpolation/SplineVariableStep.hpp"
 
@@ -127,4 +129,14 @@ TEST_F(SplineVariableStepTest, can_query_outside_bounds_if_needed)
     SplineVariableStep S(x, y, allow_queries_outside_bounds = true);
     ASSERT_NO_THROW(S.f(-1));
     ASSERT_NO_THROW(S.f(21));
+}
+
+TEST_F(SplineVariableStepTest, extrapolates_the_last_cubic_past_the_last_point)
+{
+    const std::vector<double> x{0, 1, 2, 3};
+    const std::vector<double> y{0, 2, 4, 6};
+    SplineVariableStep s(x, y, true);
+    ASSERT_NEAR(6, s.f(std::nextafter(3., 4.)), EPS);
+    ASSERT_NEAR(10, s.f(5), EPS);
+    ASSERT_NEAR(2, s.df(5), EPS);
 }
