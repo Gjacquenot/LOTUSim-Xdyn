@@ -3,7 +3,6 @@
 #include <cmath>
 
 #include "ssc/integrate/Burcher.hpp"
-#include "ssc/integrate/unit_tests/inc/slatec.h"
 #define PI M_PI
 
 constexpr double EPS1 = 1E-6;
@@ -16,8 +15,8 @@ TEST_F(BurcherTest, example1)
     ssc::integrate::Burcher I(
         [](const double omega) { return omega <= 0 ? 0 : log(omega); },
         10 * PI);
-    double ten_pi = 10 * PI;
-    const double expected = -dsi(&ten_pi) / ten_pi;
+    // -Si(10 pi) / (10 pi), with Si the sine integral.
+    const double expected = -0.048988817115387865896;
 
     ASSERT_NEAR(expected, I.integrate_f(0, 1, EPS1), 1E-5);
 }
