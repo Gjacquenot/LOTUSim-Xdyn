@@ -21,16 +21,17 @@ class WaveDirectionalSpreading {
 public:
     WaveDirectionalSpreading();
     explicit WaveDirectionalSpreading(
-        const double psi0  //!< Primary wave direction (NED, "coming from") in radians
+        const double psi0  //!< Primary wave direction (NED, "going to") in radians
     );
     virtual ~WaveDirectionalSpreading() = default;
 
     /**
      * Wave density by direction.
      * Its integral should evaluate to one (because it is a probability density)
-     *          The angle convention is "coming from" & the angles are expressed in the
-     *          NED frame: 0° corresponds to waves coming from the South and propagating to the
-     * North & 90° corresponds to waves coming from the West and propagating the East.
+     *          The angle convention is "going to" (the YAML key is 'waves propagating to') & the
+     *          angles are expressed in the NED frame: 0° corresponds to waves coming from the
+     * South and propagating to the North & 90° corresponds to waves coming from the West and
+     * propagating to the East.
      * Returns: Density (between 0 and 1, no unit)
      */
     virtual double operator()(const double psi  //!< Primary wave direction in radians.
@@ -57,5 +58,5 @@ public:
     SumOfWaveDirectionalSpreadings operator+(const WaveDirectionalSpreading& w) const;
 
 protected:
-    double psi0;  //!< Primary wave direction (NED, "coming from") in radians
+    double psi0;  //!< Primary wave direction (NED, "going to") in radians
 };

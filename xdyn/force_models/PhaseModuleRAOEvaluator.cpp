@@ -10,6 +10,8 @@
 constexpr double TWOPI = 6.283185307179586232;
 
 ssc::kinematics::Vector6d express_aquaplus_wrench_in_xdyn_coordinates(ssc::kinematics::Vector6d v);
+// evaluate accumulates minus the AQUA+ wrench (w -= ...), so negating X and K here is R_X(pi),
+// which negates Y, Z, M and N, applied to the AQUA+ wrench.
 ssc::kinematics::Vector6d express_aquaplus_wrench_in_xdyn_coordinates(ssc::kinematics::Vector6d v)
 {
     v(0) *= -1;

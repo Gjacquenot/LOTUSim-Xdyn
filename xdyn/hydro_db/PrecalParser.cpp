@@ -830,14 +830,27 @@ std::vector<double> PrecalParser::extract_matrix_coeff(
     return std::vector<double>();
 }
 
+// Sign that coefficient (i,j) takes when convert_matrix_to_xdyn_frame rotates the matrix by pi
+// about x. A(w) and B(w) must be in the same frame as the infinite-frequency added mass, which
+// get_added_mass converts, or the radiation damping force model mixes the two frames.
+static double z_up_to_z_down_sign(const size_t i, const size_t j)
+{
+    const auto flips = [](const size_t k) { return (k % 3) != 0; };
+    return flips(i) == flips(j) ? 1.0 : -1.0;
+}
+
 std::vector<double> PrecalParser::get_added_mass_coeff(const size_t i, const size_t j) const
 {
-    return extract_matrix_coeff("A", "added mass", i, j);
+    return scale_vector_of_doubles(
+        extract_matrix_coeff("A", "added mass", i, j),
+        z_up_to_z_down_sign(i, j));
 }
 
 std::vector<double> PrecalParser::get_radiation_damping_coeff(const size_t i, const size_t j) const
 {
-    return extract_matrix_coeff("B", "damping matrix", i, j);
+    return scale_vector_of_doubles(
+        extract_matrix_coeff("B", "damping matrix", i, j),
+        z_up_to_z_down_sign(i, j));
 }
 
 /**

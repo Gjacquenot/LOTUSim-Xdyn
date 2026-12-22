@@ -8,7 +8,7 @@
 class DiracDirectionalSpreading : public WaveDirectionalSpreading {
 public:
     explicit DiracDirectionalSpreading(
-        const double psi0  //!< Primary wave direction (NED, "coming from") in radians
+        const double psi0  //!< Primary wave direction (NED, "going to") in radians
     );
 
     /**

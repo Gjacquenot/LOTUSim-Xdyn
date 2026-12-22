@@ -125,10 +125,10 @@ def check_added_mass_coeff(results):
 def check_radiation_damping_coeff(results):
     assert results["Br_0_0_0(TestShip)"] == "1.744400e+04", results["Br_0_0_0(TestShip)"]
     assert results["Br_0_0_6(TestShip)"] == "1.081630e+05", results["Br_0_0_6(TestShip)"]
-    assert results["Br_5_0_0(TestShip)"] == "1.880490e+00", results["Br_5_0_0(TestShip)"]
-    assert results["Br_5_0_6(TestShip)"] == "5.640630e+00", results["Br_5_0_6(TestShip)"]
-    assert results["Br_0_5_0(TestShip)"] == "-1.886460e-01", results["Br_0_5_0(TestShip)"]
-    assert results["Br_0_5_6(TestShip)"] == "-6.570310e+00", results["Br_0_5_6(TestShip)"]
+    assert results["Br_5_0_0(TestShip)"] == "-1.880490e+00", results["Br_5_0_0(TestShip)"]
+    assert results["Br_5_0_6(TestShip)"] == "-5.640630e+00", results["Br_5_0_6(TestShip)"]
+    assert results["Br_0_5_0(TestShip)"] == "1.886460e-01", results["Br_0_5_0(TestShip)"]
+    assert results["Br_0_5_6(TestShip)"] == "6.570310e+00", results["Br_0_5_6(TestShip)"]
     assert results["Br_5_5_0(TestShip)"] == "1.192720e+07", results["Br_5_5_0(TestShip)"]
     assert results["Br_5_5_6(TestShip)"] == "7.054820e+09", results["Br_5_5_6(TestShip)"]
     print("✓ Radiation damping coefficient test passed!")

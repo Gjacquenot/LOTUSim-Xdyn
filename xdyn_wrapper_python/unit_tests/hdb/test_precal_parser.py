@@ -288,25 +288,29 @@ class PrecalParserTest(unittest.TestCase):
         data = PrecalParser.from_string(read("tutorials/ONRT_SIMMAN.raodb.ini"))
         Br_34 = data.get_radiation_damping_coeff(2, 3)
         self.assertEqual(7, len(Br_34))
-        self.assertEqual(-0.223749e-03 * 1e3, Br_34[0])
-        self.assertEqual(-0.214409e-03 * 1e3, Br_34[1])
-        self.assertEqual(+0.123597e-02 * 1e3, Br_34[2])
-        self.assertEqual(+0.176562e-02 * 1e3, Br_34[3])
-        self.assertEqual(+0.260162e-03 * 1e3, Br_34[4])
-        self.assertEqual(-0.352648e-03 * 1e3, Br_34[5])
-        self.assertEqual(-0.102490e-02 * 1e3, Br_34[6])
+        # The file gives B34 with z up: in xdyn's frame (z down) its sign changes
+        z_down = -1
+        self.assertEqual(z_down * -0.223749e-03 * 1e3, Br_34[0])
+        self.assertEqual(z_down * -0.214409e-03 * 1e3, Br_34[1])
+        self.assertEqual(z_down * +0.123597e-02 * 1e3, Br_34[2])
+        self.assertEqual(z_down * +0.176562e-02 * 1e3, Br_34[3])
+        self.assertEqual(z_down * +0.260162e-03 * 1e3, Br_34[4])
+        self.assertEqual(z_down * -0.352648e-03 * 1e3, Br_34[5])
+        self.assertEqual(z_down * -0.102490e-02 * 1e3, Br_34[6])
 
     def test_can_get_radiation_damping_matrix_coefficients_for_each_frequency_with_si_unit(self):
         data = PrecalParser.from_string(read("precal/precal_with_si_unit.raodb.ini"))
         Br_34 = data.get_radiation_damping_coeff(2, 3)
         self.assertEqual(7, len(Br_34))
-        self.assertEqual(-0.223749e-03, Br_34[0])
-        self.assertEqual(-0.214409e-03, Br_34[1])
-        self.assertEqual(+0.123597e-02, Br_34[2])
-        self.assertEqual(+0.176562e-02, Br_34[3])
-        self.assertEqual(+0.260162e-03, Br_34[4])
-        self.assertEqual(-0.352648e-03, Br_34[5])
-        self.assertEqual(-0.102490e-02, Br_34[6])
+        # The file gives B34 with z up: in xdyn's frame (z down) its sign changes
+        z_down = -1
+        self.assertEqual(z_down * -0.223749e-03, Br_34[0])
+        self.assertEqual(z_down * -0.214409e-03, Br_34[1])
+        self.assertEqual(z_down * +0.123597e-02, Br_34[2])
+        self.assertEqual(z_down * +0.176562e-02, Br_34[3])
+        self.assertEqual(z_down * +0.260162e-03, Br_34[4])
+        self.assertEqual(z_down * -0.352648e-03, Br_34[5])
+        self.assertEqual(z_down * -0.102490e-02, Br_34[6])
 
     def test_can_parse_diffraction_module_raos(self):
         data = PrecalParser.from_string(read("tutorials/ONRT_SIMMAN.raodb.ini"))
