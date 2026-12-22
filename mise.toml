@@ -51,6 +51,11 @@ run = """
 zig build -Ddebug --prefix "$BUILD_DIR-debug"
 """
 
+[tasks.coverage]
+description = "Line coverage of the unit suites with kcov -> build/coverage/index.html"
+depends = ["zig:debug"]
+run = 'sh tools/coverage.sh "$BUILD_DIR-debug"'
+
 [tasks.demos]
 description = "Copy the tutorial inputs, meshes and HDB files into demos/ (overwrites)"
 run = "mkdir -p demos && cp test_data/tutorials/* demos/"

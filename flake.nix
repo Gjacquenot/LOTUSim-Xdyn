@@ -453,6 +453,7 @@
             pkgs.git            # the release tasks read the tag with git describe
             pkgs.uv             # owns the interpreters: a nixpkgs python leaks PYTHONPATH
             pkgs.gdb
+            pkgs.kcov           # coverage from DWARF: zig ships no profile runtime
             pkgs.llvm           # llvm-nm/llvm-strip read every target, unlike binutils
             pkgs.zstd
             clangPinned         # clang-tidy, clang-format and clangd, at zig's clang version

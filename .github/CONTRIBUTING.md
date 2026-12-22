@@ -121,6 +121,7 @@ mise run xdyn -- tutorial_01_falling_ball.yml --dt 0.1 --tend 10 -o out.csv
 
 ```bash
 zig build test                 # unit tests
+mise run coverage              # their line coverage, with kcov -> build/coverage/index.html
 mise run integration           # CLI and JSON cosimulation scenarios
 mise run grpc:test             # lxdyn-grpc, and its gRPC scenarios against xdyn
 mise run wrapper:test          # Python bindings
