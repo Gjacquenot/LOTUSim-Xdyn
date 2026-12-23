@@ -12,9 +12,11 @@ It floats the hull at its equilibrium, solves radiation and diffraction, and wri
 
 - hull.stl, the input mesh cut into smaller triangles;
 - hull.hdb, added mass, radiation damping and wave forces in the AQUA+ format xdyn reads;
-- sea_state.yml, the simulation, by default in sea state 2 (JONSWAP, Hs 0.3 m, Tp 4 s).
+- sea_state.yml, heading north in sea state 2 (JONSWAP, Hs 0.3 m, Tp 4 s);
+- heading_keeping_ss2.yml and heading_keeping_ss3.yml, a heading controller holding 90 deg in
+  waves travelling towards -45 deg, in sea state 2 and in sea state 3 (Hs 0.88 m, Tp 5 s).
 
-With --xdyn it also runs the simulation and summarises the motions. With --check it first runs
+With --xdyn it also runs the three simulations and summarises the motions. With --check it first runs
 single regular waves and compares xdyn with the frequency-domain solution of the same data,
 which is how to tell that nothing was lost in the conversion for a new hull.
 
@@ -39,6 +41,7 @@ import csv
 import logging
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import capytaine as cpt
@@ -46,6 +49,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 BODY = "usv"
+CONTROLLER = "heading keeping"
 # From z down, y to starboard to z up, y to port, for forces, moments and motions alike.
 FLIP = np.diag([1.0, -1.0, -1.0, 1.0, -1.0, -1.0])
 DOFS = ("Surge", "Sway", "Heave", "Roll", "Pitch", "Yaw")
@@ -300,8 +304,13 @@ def matrix_yaml(m: np.ndarray, indent: str) -> str:
     )
 
 
-def scenario(case: dict, waves: str, held: str = "") -> str:
-    """Return the YAML, with the velocities named in `held`, among uvwpqr, fixed at zero."""
+def scenario(case: dict, waves: str, held: str = "", heading: float | None = None) -> str:
+    """Return the YAML of one simulation.
+
+    The velocities named in `held`, among uvwpqr, are fixed at zero. With a `heading` in deg, a
+    controller holds it. Without one the hull heads north, and the spring holding its position
+    holds that too.
+    """
     calculation_point = """        calculation point in body frame:
             x: {value: 0, unit: m}
             y: {value: 0, unit: m}
@@ -314,6 +323,26 @@ def scenario(case: dict, waves: str, held: str = "") -> str:
             f"          - state: {s}\n            t: [0, 10000]\n            value: [0, 0]\n            interpolation: linear\n"
             for s in held
         )
+    psi = np.radians(heading or 0)
+    damping, stiffness = case["viscous"].copy(), case["keeping"].copy()
+    # The spring acts along north and east, its stiffness is chosen along the hull's axes.
+    to_ned = np.array([[np.cos(psi), -np.sin(psi)], [np.sin(psi), np.cos(psi)]])
+    stiffness[:2, :2] = to_ned @ stiffness[:2, :2] @ to_ned.T
+    controller, commands = "", ""
+    if heading is not None:
+        damping[5, 5] = stiffness[5, 5] = 0
+        controller = f"""      # Tp and ksi are the period and damping ratio of the closed loop in yaw. Its moment is
+      # not limited, so compare the peak with what the craft's actuators can give.
+      - model: simple heading controller
+        name: {CONTROLLER}
+        ksi: 0.8
+        Tp: {{value: 10, unit: s}}
+"""
+        commands = f"""commands:
+  - name: {CONTROLLER}
+    t: [0, 100000]
+    psi_co: {{unit: deg, values: [{heading}, {heading}]}}
+"""
     return f"""# Written by tools/capytaine_seakeeping.py.
 rotations convention: [psi, theta', phi'']
 
@@ -342,7 +371,7 @@ bodies:
         z: {{value: {-case["cog_height"]:.6f}, unit: m}}
         phi: {{value: 0, unit: rad}}
         theta: {{value: {case["trim"]:.8f}, unit: rad}}
-        psi: {{value: 0, unit: rad}}
+        psi: {{value: {psi:.8f}, unit: rad}}
     initial velocity of body frame relative to NED:
         frame: {BODY}
         u: {{value: 0, unit: m/s}}
@@ -390,14 +419,14 @@ bodies:
       - model: linear damping
         damping matrix at the center of gravity projected in the body frame:
             frame: {BODY}
-{matrix_yaml(case["viscous"], "            ")}
-      # Nothing else steers the hull, and waves would turn it beam on within a minute, losing the
-      # requested heading. A 30 s spring holds it without restraining the wave-frequency motions.
+{matrix_yaml(damping, "            ")}
+      # The hull has no propulsion here, and waves would turn it beam on within a minute. A 30 s
+      # spring holds it without restraining the wave-frequency motions.
       - model: linear stiffness
-        name: position and heading keeping
+        name: keeping spring
         stiffness matrix:
-{matrix_yaml(case["keeping"], "            ")}
-"""
+{matrix_yaml(stiffness, "            ")}
+{controller}{commands}"""
 
 
 def sea(hs: float, peak_period: float, gamma: float, towards: float) -> str:
@@ -423,6 +452,25 @@ def sea(hs: float, peak_period: float, gamma: float, towards: float) -> str:
            Tp: {{value: {peak_period}, unit: s}}
            gamma: {gamma}
 """
+
+
+def summarise(out: dict[str, np.ndarray], duration: float) -> None:
+    keep = out["t"] > min(20.0, duration / 4)
+    degrees = 180 / np.pi
+    print(f"{'':>8}{'mean':>10}{'std':>10}{'max from mean':>15}")
+    for name, unit, factor in (
+        ("z", "m", 1),
+        ("phi", "deg", degrees),
+        ("theta", "deg", degrees),
+        ("psi", "deg", degrees),
+    ):
+        s = out[f"{name}({BODY})"][keep] * factor
+        print(
+            f"{name:>5} {unit:<3}{s.mean():9.3f}{s.std():10.3f}{np.abs(s - s.mean()).max():15.3f}"
+        )
+    moment = f"Mz({CONTROLLER} {BODY} {BODY})"
+    if moment in out:
+        print(f"peak yaw moment of the controller: {np.abs(out[moment][keep]).max():.0f} N.m")
 
 
 def regular_wave(amplitude: float, omega: float, towards: float) -> str:
@@ -624,13 +672,30 @@ def main() -> int:
     parser.add_argument(
         "--hs", type=float, default=0.3, help="significant wave height, m (sea state 2: 0.1 to 0.5)"
     )
-    parser.add_argument("--tp", type=float, default=4.0, help="peak period, s")
+    parser.add_argument("--tp", type=float, default=4.0, help="peak period in sea state 2, s")
+    parser.add_argument(
+        "--ss3",
+        type=float,
+        nargs=2,
+        default=(0.88, 5.0),
+        metavar=("HS", "TP"),
+        help="height (sea state 3: 0.5 to 1.25 m) and peak period of the sea state 3 run",
+    )
     parser.add_argument("--gamma", type=float, default=3.3)
     parser.add_argument(
         "--waves-to",
         type=float,
         default=225.0,
-        help="direction the waves travel towards, deg from north; the hull heads north",
+        help="direction the waves of sea_state.yml travel towards, deg from north",
+    )
+    parser.add_argument(
+        "--heading", type=float, default=90.0, help="heading kept by the controller, deg"
+    )
+    parser.add_argument(
+        "--heading-waves-to",
+        type=float,
+        default=-45.0,
+        help="direction the waves travel towards in the heading keeping runs, deg from north",
     )
     parser.add_argument("--duration", type=float, default=200.0, help="s")
     parser.add_argument("--panel", type=float, default=0.3, help="longest triangle edge, m")
@@ -645,10 +710,11 @@ def main() -> int:
     args = parser.parse_args()
     if args.check and not args.xdyn:
         parser.error("--check needs --xdyn")
-    if not 1.5 <= args.tp <= 9:
-        parser.error(
-            "--tp must lie between 1.5 and 9 s, the range the frequencies solved here cover"
-        )
+    if not all(1.5 <= tp <= 9 for tp in (args.tp, args.ss3[1])):
+        parser.error("peak periods must lie between 1.5 and 9 s, what the solved frequencies cover")
+    # xdyn's controller takes the plain difference of the angles, which jumps at +-180 deg.
+    if abs(args.heading) > 150:
+        parser.error("--heading must lie between -150 and 150 deg")
     cog = np.array(args.cog)
     if abs(cog[1]) > 1e-9:
         parser.error("the hull is floated without heel, so the centre of gravity must have Y = 0")
@@ -708,30 +774,38 @@ def main() -> int:
         "keeping": keeping,
         "stiffness": stiffness,
     }
-    text = scenario(case, sea(args.hs, args.tp, args.gamma, args.waves_to))
-    (args.outdir / "sea_state.yml").write_text(text)
-    print(f"wrote {args.outdir}/hull.stl, hull.hdb and sea_state.yml")
+    # name, Hs, Tp, direction of the waves, heading kept by the controller
+    runs = (
+        ("sea_state", args.hs, args.tp, args.waves_to, None),
+        ("heading_keeping_ss2", args.hs, args.tp, args.heading_waves_to, args.heading),
+        ("heading_keeping_ss3", *args.ss3, args.heading_waves_to, args.heading),
+    )
+    texts = {
+        name: scenario(case, sea(hs, tp, args.gamma, towards), heading=heading)
+        for name, hs, tp, towards, heading in runs
+    }
+    for name, text in texts.items():
+        (args.outdir / f"{name}.yml").write_text(text)
+    print(f"wrote {args.outdir}/hull.stl, hull.hdb and {', '.join(f'{n}.yml' for n in texts)}")
     if not args.xdyn:
         return 0
 
     passed = check(args.xdyn, args.outdir, case, hydro) if args.check else True
 
-    print(f"\nRunning {args.duration:.0f} s in Hs = {args.hs} m, Tp = {args.tp} s...")
-    out = simulate(args.xdyn, args.outdir, "sea_state", text, args.duration, 0.05)
-    keep = out["t"] > min(20.0, args.duration / 4)
-    print(f"{'':>8}{'mean':>10}{'std':>10}{'max from mean':>15}")
-    degrees = 180 / np.pi
-    for name, unit, factor in (
-        ("z", "m", 1),
-        ("phi", "deg", degrees),
-        ("theta", "deg", degrees),
-        ("psi", "deg", degrees),
-    ):
-        s = out[f"{name}({BODY})"][keep] * factor
-        print(
-            f"{name:>5} {unit:<3}{s.mean():9.3f}{s.std():10.3f}{np.abs(s - s.mean()).max():15.3f}"
-        )
-    print(f"time series in {args.outdir}/sea_state.csv")
+    def run(name: str) -> dict[str, np.ndarray]:
+        return simulate(args.xdyn, args.outdir, name, texts[name], args.duration, 0.05)
+
+    # Each is a separate xdyn process on one core, so they run side by side.
+    print(
+        f"\nRunning {len(runs)} simulations of {args.duration:.0f} s, a few minutes...", flush=True
+    )
+    with ThreadPoolExecutor() as pool:
+        outputs = list(pool.map(run, texts))
+    for (name, hs, tp, towards, heading), out in zip(runs, outputs, strict=True):
+        held = "" if heading is None else f", keeping {heading:.0f} deg"
+        print(f"\n{name}: Hs = {hs} m, Tp = {tp} s, waves to {towards:.0f} deg{held}")
+        summarise(out, args.duration)
+    print(f"\ntime series in the .csv files of {args.outdir}")
     return 0 if passed else 1
 
 
