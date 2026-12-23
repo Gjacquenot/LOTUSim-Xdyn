@@ -156,6 +156,21 @@ jobs:
       - name: Protocol integration tests
         run: nix develop --command mise run grpc:test
 
+  # A report, not a verdict, so the gate does not wait for it: `checks` already runs the suites.
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+      - run: nix develop --command mise run coverage
+      - run: cat build/coverage/summary.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: build/coverage
+          if-no-files-found: error
+          retention-days: 7
+
   # ruff and ty on every Python project.
   python-lint:
     runs-on: ubuntu-latest
