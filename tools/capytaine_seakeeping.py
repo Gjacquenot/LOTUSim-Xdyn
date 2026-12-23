@@ -14,9 +14,13 @@ It floats the hull at its equilibrium, solves radiation and diffraction, and wri
 - hull.hdb, added mass, radiation damping and wave forces in the AQUA+ format xdyn reads;
 - sea_state.yml, heading north in sea state 2 (JONSWAP, Hs 0.3 m, Tp 4 s);
 - heading_keeping_ss2.yml and heading_keeping_ss3.yml, a heading controller holding 90 deg in
-  waves travelling towards -45 deg, in sea state 2 and in sea state 3 (Hs 0.88 m, Tp 5 s).
+  waves travelling towards -45 deg, in sea state 2 and in sea state 3 (Hs 0.88 m, Tp 5 s);
+- planing_ss2.yml, the same heading and waves at 10 m/s in sea state 2, with the Savitsky planing
+  model of xdyn_grpc/examples/force/savitsky_planing.py.
 
-With --xdyn it also runs the three simulations and summarises the motions. With --check it first runs
+With --xdyn it also runs the four simulations and summarises the motions. The planing one needs
+the Python package of xdyn_grpc with its stubs generated (mise run grpc:stubs); the script starts
+and stops the model server itself, on port 9002. --speed 0 leaves that run out. With --check it first runs
 single regular waves and compares xdyn with the frequency-domain solution of the same data,
 which is how to tell that nothing was lost in the conversion for a new hull.
 
@@ -30,17 +34,24 @@ coefficients in the body frame, so they are rotated by the trim the hull floats 
 evaluates a wave force as |H| a sin(k.x - w t + phase_of_the_wave - hdb_phase), which makes
 hdb_phase = -arg(X) for Capytaine's complex force X.
 
-Limits. Linear potential flow at zero forward speed. The viscous roll damping is assumed, not
+Limits. Linear potential flow solved at zero forward speed. The planing run adds Savitsky's
+calm-water forces to it, which nothing has validated together: no slamming, the wave orbital
+velocities are ignored, and the two may overlap in heave and pitch damping. The viscous roll damping is assumed, not
 measured, and a soft spring stands in for whatever holds the craft's position and heading. Radiation damping is solved up to 9 rad/s, where a small craft still
 has some: xdyn's memory function misses that tail, which shows as a few percent of error near
 the natural periods.
 """
 
 import argparse
+import contextlib
 import csv
 import logging
+import os
+import signal
+import socket
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -50,6 +61,8 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[1]
 BODY = "usv"
 CONTROLLER = "heading keeping"
+PLANING = "planing"
+PORT = 9002  # the one the example server listens on
 # From z down, y to starboard to z up, y to port, for forces, moments and motions alike.
 FLIP = np.diag([1.0, -1.0, -1.0, 1.0, -1.0, -1.0])
 DOFS = ("Surge", "Sway", "Heave", "Roll", "Pitch", "Yaw")
@@ -304,12 +317,46 @@ def matrix_yaml(m: np.ndarray, indent: str) -> str:
     )
 
 
-def scenario(case: dict, waves: str, held: str = "", heading: float | None = None) -> str:
+def planing_model(case: dict) -> str:
+    # The mesh's origin is the keel at the transom, seen here from the centre of gravity.
+    x, y, z = (-c for c in case["cog_mesh"])
+    return f"""      - model: grpc
+        name: {PLANING}
+        url: localhost:{PORT}
+        beam: {{value: {case["beam"]}, unit: m}}
+        deadrise: {{value: {case["deadrise"]}, unit: deg}}
+        transom keel point in body frame:
+            x: {{value: {x}, unit: m}}
+            y: {{value: {y}, unit: m}}
+            z: {{value: {z}, unit: m}}
+        keel inclination: {{value: 0, unit: deg}}
+        maximum wetted length: {{value: {case["length"]:.3f}, unit: m}}
+        # The buoyancy is already there, from the mesh.
+        lift: dynamic
+        water density: {{value: {case["rho"]}, unit: kg/m^3}}
+        kinematic viscosity: {{value: 1.18e-6, unit: m^2/s}}
+        gravity: {{value: {case["g"]}, unit: m/s^2}}
+"""
+
+
+def keeping_spring(stiffness: np.ndarray) -> str:
+    return f"""      # The hull has no propulsion here, and waves would turn it beam on within a minute. A 30 s
+      # spring holds it without restraining the wave-frequency motions.
+      - model: linear stiffness
+        name: keeping spring
+        stiffness matrix:
+{matrix_yaml(stiffness, "            ")}
+"""
+
+
+def scenario(
+    case: dict, waves: str, held: str = "", heading: float | None = None, speed: float = 0
+) -> str:
     """Return the YAML of one simulation.
 
     The velocities named in `held`, among uvwpqr, are fixed at zero. With a `heading` in deg, a
     controller holds it. Without one the hull heads north, and the spring holding its position
-    holds that too.
+    holds that too. With a `speed` in m/s the hull is towed at it and planes.
     """
     calculation_point = """        calculation point in body frame:
             x: {value: 0, unit: m}
@@ -317,17 +364,30 @@ def scenario(case: dict, waves: str, held: str = "", heading: float | None = Non
             z: {value: 0, unit: m}"""
     zero = "{value: 0, unit: m}"
     cog = case["cog_mesh"]
+    forced = dict.fromkeys(held, 0)
+    added_mass, towing = case["added_mass"], ""
+    if speed:
+        forced["u"] = speed
+        # xdyn overwrites a blocked acceleration without any constraint force, so the drag no
+        # thrust balances here would leak into heave and pitch through these couplings. Without
+        # them the result is what the constraint would give.
+        added_mass = added_mass.copy()
+        added_mass[0, 1:] = added_mass[1:, 0] = 0
+        # The coefficients are those of a hull at rest: its mean motion must not enter them.
+        towing = "        remove constant speed: true\n"
     hold = ""
-    if held:
+    if forced:
         hold = "    blocked dof:\n        from YAML:\n" + "".join(
-            f"          - state: {s}\n            t: [0, 10000]\n            value: [0, 0]\n            interpolation: linear\n"
-            for s in held
+            f"          - state: {s}\n            t: [0, 100000]\n            value: [{v}, {v}]\n            interpolation: linear\n"
+            for s, v in forced.items()
         )
     psi = np.radians(heading or 0)
     damping, stiffness = case["viscous"].copy(), case["keeping"].copy()
     # The spring acts along north and east, its stiffness is chosen along the hull's axes.
     to_ned = np.array([[np.cos(psi), -np.sin(psi)], [np.sin(psi), np.cos(psi)]])
     stiffness[:2, :2] = to_ned @ stiffness[:2, :2] @ to_ned.T
+    if speed:
+        damping[0, 0] = 0
     controller, commands = "", ""
     if heading is not None:
         damping[5, 5] = stiffness[5, 5] = 0
@@ -374,9 +434,10 @@ bodies:
         psi: {{value: {psi:.8f}, unit: rad}}
     initial velocity of body frame relative to NED:
         frame: {BODY}
-        u: {{value: 0, unit: m/s}}
+        u: {{value: {speed}, unit: m/s}}
         v: {{value: 0, unit: m/s}}
-        w: {{value: 0, unit: m/s}}
+        # u tan(trim): no vertical velocity.
+        w: {{value: {speed * np.tan(case["trim"]):.6f}, unit: m/s}}
         p: {{value: 0, unit: rad/s}}
         q: {{value: 0, unit: rad/s}}
         r: {{value: 0, unit: rad/s}}
@@ -394,7 +455,7 @@ bodies:
 {matrix_yaml(case["inertia"], "            ")}
         # At infinite frequency; the rest of the radiation force is the convolution below.
         added mass matrix at the center of gravity and projected in the body frame:
-{matrix_yaml(case["added_mass"], "            ")}
+{matrix_yaml(added_mass, "            ")}
 {hold}    external forces:
       - model: gravity
       - model: non-linear hydrostatic (fast)
@@ -413,20 +474,14 @@ bodies:
         tau min: {{value: 0.001, unit: s}}
         tau max: {{value: 8, unit: s}}
         output Br and K: false
-{calculation_point}
+{towing}{calculation_point}
       # Potential flow misses the viscous roll damping, which is assumed here. The surge, sway and
       # yaw terms damp the spring below.
       - model: linear damping
         damping matrix at the center of gravity projected in the body frame:
             frame: {BODY}
 {matrix_yaml(damping, "            ")}
-      # The hull has no propulsion here, and waves would turn it beam on within a minute. A 30 s
-      # spring holds it without restraining the wave-frequency motions.
-      - model: linear stiffness
-        name: keeping spring
-        stiffness matrix:
-{matrix_yaml(stiffness, "            ")}
-{controller}{commands}"""
+{planing_model(case) if speed else keeping_spring(stiffness)}{controller}{commands}"""
 
 
 def sea(hs: float, peak_period: float, gamma: float, towards: float) -> str:
@@ -454,6 +509,40 @@ def sea(hs: float, peak_period: float, gamma: float, towards: float) -> str:
 """
 
 
+@contextlib.contextmanager
+def planing_server(folder: Path):
+    """Serve the Savitsky model for as long as the block runs."""
+
+    def listening() -> bool:
+        with contextlib.suppress(OSError), socket.create_connection(("localhost", PORT), 1):
+            return True
+        return False
+
+    if listening():
+        raise SystemExit(f"port {PORT} is taken: stop what listens there, or pass --speed 0")
+    project = REPO / "xdyn_grpc"
+    command = ["uv", "run", "--project", str(project), "python"]
+    command.append(str(project / "examples/force/savitsky_planing.py"))
+    log = folder / "planing_server.log"
+    with log.open("w") as f:
+        server = subprocess.Popen(command, stdout=f, stderr=f, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 300  # the first run installs the package
+        while not listening():
+            if server.poll() is not None or time.monotonic() > deadline:
+                raise SystemExit(
+                    f"the planing server did not start (run `mise run grpc:stubs` once):\n"
+                    f"{log.read_text()[-2000:]}"
+                )
+            time.sleep(0.5)
+        yield
+    finally:
+        # The whole group: `uv run` would otherwise leave Python listening.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(server.pid, signal.SIGTERM)
+        server.wait()
+
+
 def summarise(out: dict[str, np.ndarray], duration: float) -> None:
     keep = out["t"] > min(20.0, duration / 4)
     degrees = 180 / np.pi
@@ -467,6 +556,16 @@ def summarise(out: dict[str, np.ndarray], duration: float) -> None:
         s = out[f"{name}({BODY})"][keep] * factor
         print(
             f"{name:>5} {unit:<3}{s.mean():9.3f}{s.std():10.3f}{np.abs(s - s.mean()).max():15.3f}"
+        )
+    if f"planing_lift({BODY})" in out:
+        lift, drag = (out[f"planing_{n}({BODY})"][keep].mean() / 1000 for n in ("lift", "drag"))
+        print(f"planing model, mean: {lift:.1f} kN of lift, {drag:.1f} kN of drag")
+        # Its server only warns the first time.
+        trim = out[f"planing_trim({BODY})"][keep]
+        outside = np.mean((trim < 2) | (trim > 15))
+        print(
+            f"running trim {trim.min():.1f} to {trim.max():.1f} deg, "
+            f"outside the 2 to 15 deg of Savitsky's data {outside:.0%} of the time"
         )
     moment = f"Mz({CONTROLLER} {BODY} {BODY})"
     if moment in out:
@@ -697,6 +796,14 @@ def main() -> int:
         default=-45.0,
         help="direction the waves travel towards in the heading keeping runs, deg from north",
     )
+    parser.add_argument(
+        "--speed",
+        type=float,
+        default=10.0,
+        help="speed of the planing run, m/s; 0 leaves it out",
+    )
+    parser.add_argument("--beam", type=float, default=2.5, help="beam at the chine, m")
+    parser.add_argument("--deadrise", type=float, default=18.0, help="deg")
     parser.add_argument("--duration", type=float, default=200.0, help="s")
     parser.add_argument("--panel", type=float, default=0.3, help="longest triangle edge, m")
     parser.add_argument("--rho", type=float, default=1025.0)
@@ -715,6 +822,8 @@ def main() -> int:
     # xdyn's controller takes the plain difference of the angles, which jumps at +-180 deg.
     if abs(args.heading) > 150:
         parser.error("--heading must lie between -150 and 150 deg")
+    if args.speed and args.speed < np.sqrt(args.g * args.beam):
+        parser.error("--speed is 0, or at least a beam Froude number of 1, where planing sets in")
     cog = np.array(args.cog)
     if abs(cog[1]) > 1e-9:
         parser.error("the hull is floated without heel, so the centre of gravity must have Y = 0")
@@ -773,16 +882,22 @@ def main() -> int:
         "viscous": viscous,
         "keeping": keeping,
         "stiffness": stiffness,
+        "beam": args.beam,
+        "deadrise": args.deadrise,
+        "length": float(triangles[..., 0].max()),
     }
-    # name, Hs, Tp, direction of the waves, heading kept by the controller
-    runs = (
-        ("sea_state", args.hs, args.tp, args.waves_to, None),
-        ("heading_keeping_ss2", args.hs, args.tp, args.heading_waves_to, args.heading),
-        ("heading_keeping_ss3", *args.ss3, args.heading_waves_to, args.heading),
-    )
+    # name, Hs, Tp, direction of the waves, heading kept by the controller, speed
+    runs = [
+        ("sea_state", args.hs, args.tp, args.waves_to, None, 0),
+        ("heading_keeping_ss2", args.hs, args.tp, args.heading_waves_to, args.heading, 0),
+        ("heading_keeping_ss3", *args.ss3, args.heading_waves_to, args.heading, 0),
+    ]
+    if args.speed:
+        planing = ("planing_ss2", args.hs, args.tp, args.heading_waves_to, args.heading)
+        runs.append((*planing, args.speed))
     texts = {
-        name: scenario(case, sea(hs, tp, args.gamma, towards), heading=heading)
-        for name, hs, tp, towards, heading in runs
+        name: scenario(case, sea(hs, tp, args.gamma, towards), heading=heading, speed=speed)
+        for name, hs, tp, towards, heading, speed in runs
     }
     for name, text in texts.items():
         (args.outdir / f"{name}.yml").write_text(text)
@@ -799,10 +914,12 @@ def main() -> int:
     print(
         f"\nRunning {len(runs)} simulations of {args.duration:.0f} s, a few minutes...", flush=True
     )
-    with ThreadPoolExecutor() as pool:
+    server = planing_server(args.outdir) if args.speed else contextlib.nullcontext()
+    with server, ThreadPoolExecutor() as pool:
         outputs = list(pool.map(run, texts))
-    for (name, hs, tp, towards, heading), out in zip(runs, outputs, strict=True):
+    for (name, hs, tp, towards, heading, speed), out in zip(runs, outputs, strict=True):
         held = "" if heading is None else f", keeping {heading:.0f} deg"
+        held += f" at {speed:g} m/s" if speed else ""
         print(f"\n{name}: Hs = {hs} m, Tp = {tp} s, waves to {towards:.0f} deg{held}")
         summarise(out, args.duration)
     print(f"\ntime series in the .csv files of {args.outdir}")
