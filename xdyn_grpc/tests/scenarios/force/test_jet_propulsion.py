@@ -10,6 +10,7 @@ import pytest
 def sail(serve, run_xdyn, work, examples, yml: str, tend: float) -> list[dict[str, float]]:
     serve("planing", sys.executable, examples / "force/savitsky_planing.py", port=9002)
     serve("jet", sys.executable, examples / "force/water_jet.py", port=9004)
+    serve("manoeuvring", sys.executable, examples / "force/hull_manoeuvring.py", port=9005)
     run_xdyn(yml, "--dt", "0.05", "--tend", str(tend), "-o", "out.csv")
     with (work / "out.csv").open(newline="") as f:
         return [{key: float(value) for key, value in row.items()} for row in csv.DictReader(f)]
@@ -42,3 +43,23 @@ def test_the_shaft_lags_behind_a_step_in_its_command(serve, run_xdyn, work, exam
     # One time constant after the step, which the solver sees at the first stage after t = 2.
     assert at[3.0] == pytest.approx(200 - 50 / math.e, abs=0.6)
     assert at[4.0] == pytest.approx(200 - 50 / math.e**2, abs=0.3)
+
+
+def test_the_nozzle_put_over_turns_the_hull_to_starboard(serve, run_xdyn, work, examples):
+    yml = (work / "water_jet_usv.yml").read_text()
+    turn = """commands:
+  - name: water jet
+    t: [0, 100]
+    rpm: {unit: rad/s, values: [180, 180]}
+    nozzle: {unit: deg, values: [10, 10]}
+"""
+    (work / "turn.yml").write_text(yml[: yml.index("setpoints:")] + turn)
+
+    last = sail(serve, run_xdyn, work, examples, "turn.yml", 30)[-1]
+
+    assert last["r(usv)"] > 0.03
+    # The bow points inside the turn: the hull moves to its port side.
+    assert last["v(usv)"] < -0.1
+    assert last["manoeuvring_sway_force(usv)"] > 0
+    assert last["phi(usv)"] > 0  # leaning into the turn
+    assert last["manoeuvring_transom_draft(usv)"] > 0.2

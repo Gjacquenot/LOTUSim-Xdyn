@@ -6,8 +6,9 @@ diameter. The flow Q is what that head drives from the inflow speed to the jet s
 
     g H = (1 + nozzle loss) V_jet^2 / 2 - (1 - inlet loss) V_in^2 / 2
 
-The hull gets rho Q V_jet against the deflected jet, at the nozzle, and loses rho Q V_in along
-its x axis, at the intake. See J. S. Carlton, "Marine propellers and propulsion", chapter 16.
+The hull gets rho Q V_jet against the deflected jet, at the nozzle, and gives the water it takes
+in the velocity of the hull: rho Q V_in against its x axis and rho Q times the intake's sway
+velocity against its y axis, at the intake. See J. S. Carlton, "Marine propellers and propulsion", chapter 16.
 
 Commands: `rpm`, the shaft speed in rad/s as for xdyn's propellers, and `nozzle`, the deflection
 in rad, positive to turn the craft to starboard. Both are clipped to what the jet can do. With a
@@ -241,7 +242,7 @@ def jet_wrench(
 
     # Turning to starboard takes a force to port on the stern, hence a jet thrown to starboard.
     exit_force = jet.rho * flow * speed * np.array([math.cos(angle), -math.sin(angle), 0.0])
-    intake_force = np.array([-jet.rho * flow * inflow, 0.0, 0.0])
+    intake_force = -jet.rho * flow * np.array([inflow, float(at_intake[1]), 0.0])
     total = primed * (exit_force + intake_force)
     moment = primed * (np.cross(jet.nozzle, exit_force) + np.cross(jet.intake, intake_force))
 

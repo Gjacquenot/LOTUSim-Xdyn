@@ -33,7 +33,7 @@ resistance, by what tools/capytaine_seakeeping.py measures and adds as a resista
 `lift: total` the drag is complete, so add no resistance curve for it.
 
 The hull is symmetric and runs straight: there is no sway force, roll or yaw moment, so a boat
-that is free to turn also needs a manoeuvring model.
+that is free to turn also needs a manoeuvring model, such as that of hull_manoeuvring.py.
 
 Serve it with `uv run python examples/force/savitsky_planing.py`, from xdyn_grpc/.
 """

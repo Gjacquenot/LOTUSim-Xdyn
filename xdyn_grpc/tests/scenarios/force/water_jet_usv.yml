@@ -1,5 +1,6 @@
 # A 10 m V-bottom USV planing under a water jet: PID controllers on the surge speed and on the
-# heading drive the shaft speed and the nozzle of examples/force/water_jet.py.
+# heading drive the shaft speed and the nozzle of examples/force/water_jet.py, and
+# examples/force/hull_manoeuvring.py gives the sway force and yaw moment.
 rotations convention: [psi, theta', phi'']
 
 environmental constants:
@@ -88,11 +89,21 @@ bodies:
         damping matrix at the center of gravity projected in the body frame:
             frame: usv
             row 1: [0,0,0,0,0,0]
-            row 2: [0,700,0,0,0,0]
+            row 2: [0,0,0,0,0,0]
             row 3: [0,0,0,0,0,0]
             row 4: [0,0,0,8000,0,0]
             row 5: [0,0,0,0,0,0]
             row 6: [0,0,0,0,0,0]
+      - model: grpc
+        name: manoeuvring
+        url: localhost:9005
+        keel line in body frame:
+            x: {values: [-3.5, 2.5, 3.5, 4.5, 5.5, 6.5], unit: m}
+            z: {values: [0.7, 0.7, 0.68, 0.6, 0.42, 0.1], unit: m}
+        beam: {value: 2.5, unit: m}
+        deadrise: {value: 18, unit: deg}
+        cross-flow drag coefficient: 1.0
+        water density: {value: 1025, unit: kg/m^3}
       - model: grpc
         name: water jet
         url: localhost:9004
@@ -137,4 +148,4 @@ controllers:
     state weights:
         psi: 1
     command: water jet(nozzle)
-    gains: {Kp: 0.3, Ki: 0.03, Kd: 0.7}
+    gains: {Kp: 0.6, Ki: 0.05, Kd: 0.8}

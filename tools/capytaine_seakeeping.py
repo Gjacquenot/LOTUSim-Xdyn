@@ -20,13 +20,19 @@ It floats the hull at its equilibrium, solves radiation and diffraction, and wri
   xdyn_grpc/examples/force/savitsky_planing.py and a constant thrust;
 - jet_<speed>kn_<sea>.yml, with --xdyn only: the same runs with the water jet of
   xdyn_grpc/examples/force/water_jet.py in place of the constant thrust. A PID controller on the
-  surge speed drives its shaft, and one on the heading its nozzle.
+  surge speed drives its shaft, and one on the heading its nozzle;
+- turn_<speed>kn_<nozzle>deg.yml, with --xdyn only: turning circles in calm water, the shaft held
+  at the speed it takes to go straight and the nozzle put over after 10 s, at 10 and 27 deg
+  (--turns).
+
+Every run under way also has the sway force, yaw and roll moments of
+xdyn_grpc/examples/force/hull_manoeuvring.py, along the keel line read from the mesh.
 
 With --xdyn it also runs the simulations, summarises the motions and writes summary.csv for the
-constant-thrust runs and jet_summary.csv for the others. --runs picks some of them by name, such
-as 'jet_20kn_*'. With --check it first
-runs single regular waves and compares xdyn with the frequency-domain solution of the same data,
-which is how to tell that nothing was lost in the conversion for a new hull.
+constant-thrust runs, jet_summary.csv for the water jet's and turn_summary.csv for the turns.
+--runs picks some of them by name, such as 'jet_20kn_*'. With --check it first runs single regular
+waves and compares xdyn with the frequency-domain solution of the same data, which is how to tell
+that nothing was lost in the conversion for a new hull.
 
 The planing model, adding only the dynamic lift to the buoyancy of the mesh, has less drag than
 Savitsky's method does. To make it up, the hull is towed in calm water at a range of speeds,
@@ -37,8 +43,8 @@ what it takes to tow the hull with that curve, so in calm water it is Savitsky's
 the air drag. In waves it stays the same, while the curve of a sea state also has the added
 resistance of Savitsky and Brown (1976), so the speed is free to drop. The planing runs need
 the Python package of xdyn_grpc with its stubs generated (mise run grpc:stubs); the script
-starts and stops the model servers itself, on ports 9002 and 9004. --speeds with no value leaves
-them out.
+starts and stops the model servers itself, on ports 9002, 9004 and 9005. --speeds with no value
+leaves them out.
 
 The defaults are the 10 m hull of test_data/tutorials/planing_usv.stl. The input mesh follows
 xdyn: x forward, y to starboard, z down, in metres, closed, with normals pointing outwards.
@@ -60,8 +66,11 @@ is scaled linearly to zero. The drag is matched to Savitsky's resistance, not to
 resistance curve is a straight line to zero, not a prediction. The air drag area is assumed.
 A hull thrown clear of the water may not come back, as radiation and diffraction forces keep
 acting on it: the summary stops there.
-There is no manoeuvring model, so sideslip is only lightly damped. The water jet's pump is not a
-product's, and its shaft lag and steering rate are assumed. The viscous roll damping is
+The manoeuvring forces come from slender-body theory and an assumed cross-flow drag coefficient,
+fitted to no trial of this hull. The heel in a turn hangs on where the side force is taken to act
+on the V bottom.
+The water jet's pump is not a product's, and its shaft lag and steering rate are assumed. The
+viscous roll damping is
 assumed, not measured, and a soft spring stands in for whatever holds a craft at rest. Radiation
 damping is solved up to 9 rad/s, where a small craft still has some: xdyn's memory function
 misses that tail, which shows as a few percent of error near the natural periods.
@@ -94,6 +103,9 @@ RHO_AIR = 1.225  # kg/m^3
 DRAG_KNOTS = (10.0, 15.0, 20.0, 25.0, 30.0, 35.0)
 PORT = 9002  # the one the example server listens on
 JET_PORT = 9004
+MANOEUVRING_PORT = 9005
+CROSS_FLOW_DRAG = 1.0  # of a hard-chine section moving sideways, assumed
+TURN_START = 10.0  # s, when the nozzle of a turning circle is put over
 JET_MAX_SPEED = 260.0  # rad/s
 # From z down, y to starboard to z up, y to port, for forces, moments and motions alike.
 FLIP = np.diag([1.0, -1.0, -1.0, 1.0, -1.0, -1.0])
@@ -199,6 +211,22 @@ def placed(triangles_from_cog: np.ndarray, height: float, trim: float) -> np.nda
     c, s = np.cos(trim), np.sin(trim)
     rotation = np.array([[c, 0, -s], [0, 1, 0], [s, 0, c]])
     return triangles_from_cog @ rotation.T + np.array([0, 0, height])
+
+
+def keel_line(triangles: np.ndarray, stations: np.ndarray) -> np.ndarray:
+    """Return the lowest point of the mesh, z down, in each plane x = station."""
+    a = triangles.reshape(-1, 3)
+    b = np.roll(triangles, -1, axis=1).reshape(-1, 3)
+    low = []
+    for x in stations:
+        crossing = (np.minimum(a[:, 0], b[:, 0]) <= x) & (x <= np.maximum(a[:, 0], b[:, 0]))
+        start, end = a[crossing], b[crossing]
+        run = end[:, 0] - start[:, 0]
+        along = np.divide(x - start[:, 0], run, out=np.zeros_like(run), where=run != 0)
+        z = start[:, 2] + along * (end[:, 2] - start[:, 2])
+        # An edge lying in the plane counts with both its ends.
+        low.append(max(z.max(), end[run == 0, 2].max(initial=-np.inf)))
+    return np.array(low)
 
 
 def float_hull(triangles_from_cog: np.ndarray, volume: float) -> tuple[float, float]:
@@ -361,6 +389,8 @@ class Underway:
     trim: float | None = None  # rad, bow up, at the start
     drag: tuple[tuple[float, float], ...] = ()  # (m/s, N) on top of the planing model's
     savitsky_alone: bool = False  # his full lift, in place of the buoyancy of the mesh
+    manoeuvring: str = ""  # name of the sway and yaw model, one per simulation
+    turn: float | None = None  # deg of nozzle in a turning circle, in place of the controllers
 
 
 def planing_model(case: dict, name: str, lift: str) -> str:
@@ -381,6 +411,21 @@ def planing_model(case: dict, name: str, lift: str) -> str:
         water density: {{value: {case["rho"]}, unit: kg/m^3}}
         kinematic viscosity: {{value: 1.18e-6, unit: m^2/s}}
         gravity: {{value: {case["g"]}, unit: m/s^2}}
+"""
+
+
+def manoeuvring_model(case: dict, name: str) -> str:
+    x, z = (", ".join(f"{value:.3f}" for value in values) for values in case["keel"])
+    return f"""      - model: grpc
+        name: {name}
+        url: localhost:{MANOEUVRING_PORT}
+        keel line in body frame:
+            x: {{values: [{x}], unit: m}}
+            z: {{values: [{z}], unit: m}}
+        beam: {{value: {case["beam"]}, unit: m}}
+        deadrise: {{value: {case["deadrise"]}, unit: deg}}
+        cross-flow drag coefficient: {CROSS_FLOW_DRAG}
+        water density: {{value: {case["rho"]}, unit: kg/m^3}}
 """
 
 
@@ -471,7 +516,18 @@ controllers:
     state weights:
         psi: 1
     command: {sail.jet}(nozzle)
-    gains: {{Kp: 0.3, Ki: 0.03, Kd: 0.7}}
+    gains: {{Kp: 0.6, Ki: 0.05, Kd: 0.8}}
+"""
+
+
+def turn_commands(sail: Underway) -> str:
+    times = f"[0, {TURN_START}, {TURN_START + 0.001}, 100000]"
+    return f"""commands:
+  # A zero `rpm` is the shaft speed of the cruise point.
+  - name: {sail.jet}
+    t: {times}
+    rpm: {{unit: rad/s, values: [0, 0, 0, 0]}}
+    nozzle: {{unit: deg, values: [0, 0, {sail.turn}, {sail.turn}]}}
 """
 
 
@@ -534,10 +590,16 @@ def scenario(
     stiffness[:2, :2] = to_ned @ stiffness[:2, :2] @ to_ned.T
     if sail:
         damping[0, 0] = 0  # a surge damping would be a drag of its own
+    spring_damping = " The surge, sway and\n      # yaw terms damp the spring below."
+    if sail and sail.manoeuvring:
+        damping[1, 1] = damping[5, 5] = 0  # the manoeuvring model's to give
+        spring_damping = ""
     controller, commands = "", ""
     if heading is not None:
         damping[5, 5] = stiffness[5, 5] = 0
-    if sail and sail.jet:
+    if sail and sail.turn is not None:
+        commands = turn_commands(sail)
+    elif sail and sail.jet:
         commands = jet_controllers(sail, heading or 0)
     elif heading is not None:
         controller = f"""      # Tp and ksi are the period and damping ratio of the closed loop in yaw. Its moment is
@@ -574,6 +636,8 @@ def scenario(
             forces += water_jet(case, sail)
         elif sail.thrust is not None:
             forces += thruster(sail.thrust)
+        if sail.manoeuvring:
+            forces += manoeuvring_model(case, sail.manoeuvring)
     return f"""# Written by tools/capytaine_seakeeping.py.
 rotations convention: [psi, theta', phi'']
 
@@ -641,8 +705,7 @@ bodies:
         tau max: {{value: 8, unit: s}}
         output Br and K: false
 {underway}{calculation_point}
-      # Potential flow misses the viscous roll damping, which is assumed here. The surge, sway and
-      # yaw terms damp the spring below.
+      # Potential flow misses the viscous roll damping, which is assumed here.{spring_damping}
       - model: linear damping
         damping matrix at the center of gravity projected in the body frame:
             frame: {BODY}
@@ -918,6 +981,64 @@ JET_COLUMNS = (
 )
 
 
+def turn_figures(out: dict[str, np.ndarray], duration: float) -> dict[str, float]:
+    # A planing hull banks hard in a turn, so only a heel beyond that is taken for a capsize.
+    tilted = (np.abs(out[f"theta({BODY})"]) > np.radians(20)) | (
+        np.abs(out[f"phi({BODY})"]) > np.radians(45)
+    )
+    lost = out["t"][tilted]
+    valid = max(lost[0] - 3, TURN_START + 1) if lost.size else duration
+    keep = out["t"] <= valid
+    t, x, y, u, v, phi = (
+        out[key if key == "t" else f"{key}({BODY})"][keep]
+        for key in ("t", "x", "y", "u", "v", "phi")
+    )
+    psi = np.unwrap(out[f"psi({BODY})"][keep])
+    start = np.searchsorted(t, TURN_START)
+    turned = psi - psi[start]
+    side = 1 if turned[-1] >= 0 else -1
+    ahead = (x - x[start]) * np.cos(psi[start]) + (y - y[start]) * np.sin(psi[start])
+    across = side * ((y - y[start]) * np.cos(psi[start]) - (x - x[start]) * np.sin(psi[start]))
+    speed = np.hypot(np.gradient(x, t), np.gradient(y, t))
+    steady = t > TURN_START + 0.75 * (valid - TURN_START)
+
+    def at(values: np.ndarray, angle: float) -> float:
+        reached = np.nonzero(np.abs(turned) >= angle)[0]
+        return values[reached[0]] if reached.size else np.nan
+
+    rate = np.gradient(psi, t)[steady].mean()
+    return {
+        "approach_kn": speed[start] / KNOT,
+        "speed_kn": speed[steady].mean() / KNOT,
+        "advance_m": at(ahead, np.pi / 2),
+        "transfer_m": at(across, np.pi / 2),
+        "tactical_diameter_m": at(across, np.pi),
+        "steady_diameter_m": 2 * speed[steady].mean() / abs(rate),
+        "yaw_rate_deg_s": np.degrees(abs(rate)),
+        # Both positive towards the inside of the turn.
+        "drift_deg": np.degrees(-side * np.arctan2(v, u)[steady].mean()),
+        "heel_deg": np.degrees(side * phi[steady].mean()),
+        "heel_max_deg": np.degrees(np.abs(phi).max()),
+        "valid_s": valid,
+    }
+
+
+TURN_COLUMNS = (
+    ("nozzle_deg", "nozzle", ".0f"),
+    ("approach_kn", "from kn", ".1f"),
+    ("speed_kn", "to kn", ".1f"),
+    ("advance_m", "advance", ".0f"),
+    ("transfer_m", "transfer", ".0f"),
+    ("tactical_diameter_m", "tactical", ".0f"),
+    ("steady_diameter_m", "steady D", ".0f"),
+    ("yaw_rate_deg_s", "deg/s", ".1f"),
+    ("drift_deg", "drift", ".1f"),
+    ("heel_deg", "heel in", ".1f"),
+    ("heel_max_deg", "heel max", ".0f"),
+    ("valid_s", "valid s", ".0f"),
+)
+
+
 def print_underway(title: str, rows: list[dict], columns: tuple) -> None:
     print(f"\n{title}. Angles in deg; heave, roll and pitch are standard deviations.")
     print(f"{'run':<22}" + "".join(f"{name:>10}" for _, name, _ in columns))
@@ -1182,6 +1303,14 @@ def main() -> int:
     parser.add_argument(
         "--nozzle-rate", type=float, default=25.0, help="of the steering, deg/s; 0 is instant"
     )
+    parser.add_argument(
+        "--turns",
+        type=float,
+        nargs="*",
+        default=[10.0, 27.0],
+        metavar="DEG",
+        help="nozzle angles of the turning circles",
+    )
     args = parser.parse_args()
     # Killed, the script would otherwise leave its model servers listening.
     signal.signal(signal.SIGTERM, lambda number, _: sys.exit(128 + number))
@@ -1195,6 +1324,8 @@ def main() -> int:
     slowest = np.sqrt(args.g * args.beam) / KNOT  # a beam Froude number of 1
     if any(speed < slowest for speed in args.speeds):
         parser.error(f"--speeds are at least {slowest:.1f} knots, where planing sets in")
+    if not all(0 < abs(angle) <= 27 for angle in args.turns):
+        parser.error("--turns are nozzle angles other than 0, within 27 deg")
     cog = np.array(args.cog)
     if abs(cog[1]) > 1e-9:
         parser.error("the hull is floated without heel, so the centre of gravity must have Y = 0")
@@ -1260,6 +1391,8 @@ def main() -> int:
         "engine_lag": args.engine_lag,
         "nozzle_rate": args.nozzle_rate,
     }
+    stations = np.linspace(triangles[..., 0].min(), triangles[..., 0].max(), 11)
+    case["keel"] = (stations - cog[0], keel_line(triangles, stations) - cog[2])
     seas = {
         "calm": None,
         "ss2": (args.hs, args.tp),
@@ -1291,6 +1424,15 @@ def main() -> int:
         for sea_name in seas
         if fnmatch.fnmatch(f"{drive}_{knots:g}kn_{sea_name}", args.runs)
     ]
+    turns = {
+        f"turn_{knots:g}kn_{angle:g}deg": angle for knots in args.speeds for angle in args.turns
+    }
+    wanted += [
+        (name, knots, "calm")
+        for knots in args.speeds
+        for name, angle in turns.items()
+        if name == f"turn_{knots:g}kn_{angle:g}deg" and fnmatch.fnmatch(name, args.runs)
+    ]
     if not texts and not wanted:
         raise SystemExit(f"no run matches {args.runs!r}")
 
@@ -1302,12 +1444,13 @@ def main() -> int:
             return None
 
     # Each is a separate xdyn process on one core, so they run side by side.
-    planing = jet = contextlib.nullcontext()
+    planing = jet = manoeuvring = contextlib.nullcontext()
     if wanted:
         planing = model_server(args.outdir, "savitsky_planing", PORT)
-    if any(name.startswith("jet") for name, _, _ in wanted):
+        manoeuvring = model_server(args.outdir, "hull_manoeuvring", MANOEUVRING_PORT)
+    if any(name.startswith(("jet", "turn")) for name, _, _ in wanted):
         jet = model_server(args.outdir, "water_jet", JET_PORT)
-    with planing, jet, ThreadPoolExecutor(os.cpu_count()) as pool:
+    with planing, manoeuvring, jet, ThreadPoolExecutor(os.cpu_count()) as pool:
         sails, unmeasured = {}, []
         if wanted:
             speeds = {knots for _, knots, _ in wanted}
@@ -1355,11 +1498,17 @@ def main() -> int:
         unmeasured = [name for name, knots, _ in wanted if knots not in sails]
         wanted = [run for run in wanted if run[1] in sails]
         for name, knots, sea_name in wanted:
-            sail = replace(sails[knots], model=f"planing {name}", drag=curves[sea_name])
-            if name.startswith("jet"):
-                sail = replace(sail, jet=f"water jet {name}")
+            sail = replace(
+                sails[knots],
+                model=f"planing {name}",
+                manoeuvring=f"manoeuvring {name}",
+                drag=curves[sea_name],
+            )
+            if name.startswith(("jet", "turn")):
+                sail = replace(sail, jet=f"water jet {name}", turn=turns.get(name))
             sea_yaml = waves(sea_name, args.heading_waves_to)
-            texts[name] = scenario(case, sea_yaml, heading=args.heading, sail=sail)
+            heading = None if name in turns else args.heading
+            texts[name] = scenario(case, sea_yaml, heading=heading, sail=sail)
         print(f"Running {len(texts)} simulations of {args.duration:.0f} s...", flush=True)
         outputs = dict(zip(texts, pool.map(run, texts), strict=True))
     failed = unmeasured + [name for name, out in outputs.items() if out is None]
@@ -1387,6 +1536,17 @@ def main() -> int:
             if row["valid_s"] < args.duration:
                 print(f"{row['run']}: the hull is thrown clear, its figures stop before that")
         write_csv(args.outdir / file, rows)
+    rows = [
+        {"run": name, "nozzle_deg": turns[name]} | turn_figures(outputs[name], args.duration)
+        for name, _, _ in wanted
+        if name in turns and name in outputs
+    ]
+    if rows:
+        print("\nTurning circles in calm water. Lengths in m, angles in deg.")
+        print(f"{'run':<22}" + "".join(f"{name:>10}" for _, name, _ in TURN_COLUMNS))
+        for row in rows:
+            print(f"{row['run']:<22}" + "".join(f"{row[k]:>10{f}}" for k, _, f in TURN_COLUMNS))
+        write_csv(args.outdir / "turn_summary.csv", rows)
     print(f"\ntime series in the .csv files of {args.outdir}")
     if failed:
         print(f"FAILED: {', '.join(failed)}")

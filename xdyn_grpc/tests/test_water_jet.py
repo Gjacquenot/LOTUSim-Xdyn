@@ -77,6 +77,14 @@ def test_a_positive_nozzle_angle_turns_to_starboard(jet):
     assert moment[2] > 0
 
 
+def test_the_water_taken_in_resists_drift(jet):
+    velocity, rates = np.array([10.0, 1.0, 0]), np.array([0, 0, 0.1])
+    force, moment, observations = water_jet.jet_wrench(jet, velocity, rates, 200, 0)
+    side = -1025 * observations["jet_flow"] * (1.0 - 2.7 * 0.1)
+    assert force[1] == pytest.approx(side)
+    assert moment[2] == pytest.approx(-2.7 * side)
+
+
 def test_the_commands_are_clipped(jet):
     _, _, observations = wrench(jet, rpm=1000, nozzle=-2)
     assert observations["jet_shaft_speed"] == 260
