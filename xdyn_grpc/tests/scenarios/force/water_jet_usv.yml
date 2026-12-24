@@ -106,6 +106,8 @@ bodies:
         nozzle loss: 0.02
         maximum shaft speed: {value: 260, unit: rad/s}
         maximum nozzle angle: {value: 27, unit: deg}
+        engine time constant: {value: 1.0, unit: s}
+        nozzle rate: {value: 25, unit: deg/s}
         intake position in body frame:
             x: {value: -2.7, unit: m}
             y: {value: 0, unit: m}

@@ -13,6 +13,9 @@ Commands: `rpm`, the shaft speed in rad/s as for xdyn's propellers, and `nozzle`
 in rad, positive to turn the craft to starboard. Both are clipped to what the jet can do. With a
 cruise point, `rpm` is added to the shaft speed that gives that thrust at that speed.
 
+The shaft follows its command as a first-order lag, and the nozzle swings no faster than its
+steering gear lets it. Both start where they are first commanded.
+
 xdyn's YAML, under `external forces`:
 
     - model: grpc
@@ -28,6 +31,8 @@ xdyn's YAML, under `external forces`:
       nozzle loss: 0.02                   # share of the jet's velocity head
       maximum shaft speed: {value: 260, unit: rad/s}
       maximum nozzle angle: {value: 27, unit: deg}
+      engine time constant: {value: 1.0, unit: s}    # optional: none or 0 is instant
+      nozzle rate: {value: 25, unit: deg/s}          # optional: none is instant
       cruise point:                       # optional: what a zero `rpm` command gives, so that
           speed: {value: 10.29, unit: m/s}   # a speed controller starts from it
           thrust: {value: 6080, unit: N}
@@ -43,7 +48,8 @@ xdyn's YAML, under `external forces`:
 
 Out of the water, the intake draws air: thrust and power fade out as its depth falls from 0.1 m to
 nothing. The pump's coefficients are not those of a product: take them from the maker's curves.
-There is no cavitation limit, no engine, and no time to spin up or to move the nozzle.
+There is no cavitation limit and no engine torque: the lag is the same at any load, and the shaft
+does not race when the pump draws air.
 
 Serve it with `uv run python examples/force/water_jet.py`, from xdyn_grpc/.
 """
@@ -79,6 +85,8 @@ class WaterJet:
     nozzle: np.ndarray
     rho: float
     idle_shaft_speed: float = 0.0
+    engine_time_constant: float = 0.0
+    nozzle_rate: float = math.inf
 
     @property
     def nozzle_area(self) -> float:
@@ -126,11 +134,19 @@ def parse_jet(parameters: str) -> WaterJet:
         intake=point("intake position in body frame"),
         nozzle=point("nozzle position in body frame"),
         rho=_quantity(node["water density"], "kg/m^3"),
+        engine_time_constant=_quantity(
+            node.get("engine time constant", {"value": 0, "unit": "s"}), "s"
+        ),
+        nozzle_rate=math.radians(_quantity(node["nozzle rate"], "deg/s"))
+        if "nozzle rate" in node
+        else math.inf,
     )
     if min(jet.inlet_diameter, jet.nozzle_diameter, jet.head, jet.efficiency) <= 0:
         raise ValueError("the diameters, the head coefficient and the efficiency are positive")
     if jet.slope < 0 or jet.nozzle_loss < 0 or not 0 <= jet.inlet_loss <= 1:
         raise ValueError("the head slope and losses are positive, the inlet loss at most 1")
+    if jet.engine_time_constant < 0 or jet.nozzle_rate <= 0:
+        raise ValueError("the engine time constant is positive or 0, the nozzle rate positive")
     if "cruise point" not in node:
         return jet
     cruise = node["cruise point"]
@@ -167,6 +183,43 @@ def priming(depth: float) -> float:
     return share * share * (3 - 2 * share)
 
 
+def demand(jet: WaterJet, rpm: float, nozzle: float) -> tuple[float, float]:
+    """Return the shaft speed and the nozzle angle the commands ask for, within the jet's limits."""
+    return (
+        min(max(jet.idle_shaft_speed + rpm, 0.0), jet.max_shaft_speed),
+        min(max(nozzle, -jet.max_nozzle_angle), jet.max_nozzle_angle),
+    )
+
+
+class Actuators:
+    """Where the shaft and the nozzle are, behind what they are asked for.
+
+    xdyn calls a force model at the intermediate times of its solver, some of them twice, and an
+    adaptive solver goes back after rejecting a step. So each call starts from the last one
+    strictly earlier than it, with the demand made then, and forgets the later ones.
+    """
+
+    def __init__(self, jet: WaterJet):
+        self.jet = jet
+        self.past: list[tuple[float, float, float, float, float]] = []
+
+    def at(self, t: float, shaft_demand: float, nozzle_demand: float) -> tuple[float, float]:
+        """Return the shaft speed and the nozzle angle at `t`, given what is asked from then on."""
+        while self.past and self.past[-1][0] >= t:
+            self.past.pop()
+        shaft, nozzle = shaft_demand, nozzle_demand
+        if self.past:
+            before, was_shaft, was_nozzle, shaft_target, nozzle_target = self.past[-1]
+            lag, reach = self.jet.engine_time_constant, self.jet.nozzle_rate * (t - before)
+            if lag > 0:
+                shaft = shaft_target + (was_shaft - shaft_target) * math.exp((before - t) / lag)
+            if math.isfinite(reach):
+                nozzle = was_nozzle + min(max(nozzle_target - was_nozzle, -reach), reach)
+        self.past.append((t, shaft, nozzle, shaft_demand, nozzle_demand))
+        del self.past[:-8]
+        return shaft, nozzle
+
+
 def jet_wrench(
     jet: WaterJet,
     velocity: np.ndarray,
@@ -177,10 +230,10 @@ def jet_wrench(
 ) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
     """Return the force and the moment at the body origin, in the body frame, and observations.
 
-    `velocity` and `rates` are in the body frame, relative to the water.
+    `velocity` and `rates` are in the body frame, relative to the water. `rpm` and `nozzle` are
+    where the shaft and the nozzle are, as commands.
     """
-    shaft_speed = min(max(jet.idle_shaft_speed + rpm, 0.0), jet.max_shaft_speed)
-    angle = min(max(nozzle, -jet.max_nozzle_angle), jet.max_nozzle_angle)
+    shaft_speed, angle = demand(jet, rpm, nozzle)
     at_intake = velocity + np.cross(rates, jet.intake)
     inflow = max((1 - jet.wake_fraction) * float(at_intake[0]), 0.0)
     flow = flow_rate(jet, shaft_speed, inflow)
@@ -214,6 +267,7 @@ class ForceModel(force.AbstractForceModel):
         self.water_level = 0.0
         # From the body origin to the intake, in NED, as of the last evaluation.
         self.to_intake = self.jet.intake.copy()
+        self.actuators = Actuators(self.jet)
 
     def get_parameters(self) -> dict[str, Any]:
         """Apply the wrench at the body origin, in the body frame."""
@@ -242,15 +296,19 @@ class ForceModel(force.AbstractForceModel):
         rotation = rotation_body_to_ned(states.qr[0], states.qi[0], states.qj[0], states.qk[0])
         self.to_intake = rotation @ self.jet.intake
         depth = states.z[0] + float(self.to_intake[2]) - self.water_level
+        shaft_demand, nozzle_demand = demand(self.jet, commands["rpm"], commands["nozzle"])
+        shaft, angle = self.actuators.at(states.t[0], shaft_demand, nozzle_demand)
         total, moment, observations = jet_wrench(
             self.jet,
             np.array([states.u[0], states.v[0], states.w[0]]),
             np.array([states.p[0], states.q[0], states.r[0]]),
-            commands["rpm"],
-            commands["nozzle"],
+            shaft - self.jet.idle_shaft_speed,
+            angle,
             priming(depth),
         )
         observations["jet_intake_depth"] = depth
+        observations["jet_shaft_demand"] = shaft_demand
+        observations["jet_nozzle_demand"] = math.degrees(nozzle_demand)
         return {
             "Fx": total[0],
             "Fy": total[1],

@@ -100,6 +100,46 @@ def test_an_intake_out_of_the_water_gives_no_thrust(jet):
     assert observations["jet_power"] == 0
 
 
+ACTUATORS = "engine time constant: {value: 2, unit: s}\nnozzle rate: {value: 10, unit: deg/s}\n"
+
+
+@pytest.fixture
+def actuators():
+    return water_jet.Actuators(water_jet.parse_jet(PARAMETERS + ACTUATORS))
+
+
+def test_the_actuators_start_where_first_asked(actuators):
+    assert actuators.at(0, 150, 0.2) == (150, 0.2)
+
+
+def test_a_step_is_followed_with_the_lag_and_at_the_nozzle_rate(actuators):
+    actuators.at(0, 100, 0)
+    # Asked from t = 1 on: until then the earlier demand holds.
+    assert actuators.at(1, 200, 0.5) == pytest.approx((100, 0))
+    shaft, nozzle = actuators.at(3, 200, 0.5)
+    assert shaft == pytest.approx(200 - 100 / math.e)
+    assert nozzle == pytest.approx(math.radians(20))
+
+
+def test_the_solver_stages_do_not_change_the_response(actuators):
+    once = water_jet.Actuators(actuators.jet)
+    once.at(0, 100, 0)
+    once.at(0.1, 200, 0.5)
+    expected = once.at(0.2, 200, 0.5)
+
+    # RK4 asks for the start, the middle twice and the end of a step, then the end again.
+    actuators.at(0, 100, 0)
+    for t in (0, 0.05, 0.05, 0.1, 0.1, 0.15, 0.15, 0.2, 0.2):
+        last = actuators.at(t, 100 if t < 0.1 else 200, 0 if t < 0.1 else 0.5)
+    assert last == pytest.approx(expected)
+
+
+def test_without_a_lag_the_commands_are_followed_at_once(jet):
+    instant = water_jet.Actuators(jet)
+    instant.at(0, 100, 0)
+    assert instant.at(0.1, 200, 0.4) == (200, 0.4)
+
+
 def test_a_negative_head_slope_is_refused():
     with pytest.raises(ValueError, match="slope"):
         water_jet.parse_jet(PARAMETERS.replace("slope: 2.5", "slope: -1"))

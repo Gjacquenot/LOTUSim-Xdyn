@@ -61,7 +61,7 @@ resistance curve is a straight line to zero, not a prediction. The air drag area
 A hull thrown clear of the water may not come back, as radiation and diffraction forces keep
 acting on it: the summary stops there.
 There is no manoeuvring model, so sideslip is only lightly damped. The water jet's pump is not a
-product's, and neither its shaft nor its nozzle takes time to move. The viscous roll damping is
+product's, and its shaft lag and steering rate are assumed. The viscous roll damping is
 assumed, not measured, and a soft spring stands in for whatever holds a craft at rest. Radiation
 damping is solved up to 9 rad/s, where a small craft still has some: xdyn's memory function
 misses that tail, which shows as a few percent of error near the natural periods.
@@ -420,6 +420,10 @@ def water_jet(case: dict, sail: Underway) -> str:
             y: {{value: {-cog[1]:.3f}, unit: m}}
             z: {{value: {z - cog[2]:.3f}, unit: m}}"""
 
+    actuators = f"        engine time constant: {{value: {case['engine_lag']}, unit: s}}\n"
+    if case["nozzle_rate"]:
+        actuators += f"        nozzle rate: {{value: {case['nozzle_rate']}, unit: deg/s}}\n"
+
     return f"""      # The pump is made up to suit this hull: put the maker's figures here.
       - model: grpc
         name: {sail.jet}
@@ -434,7 +438,7 @@ def water_jet(case: dict, sail: Underway) -> str:
         nozzle loss: 0.02
         maximum shaft speed: {{value: {JET_MAX_SPEED}, unit: rad/s}}
         maximum nozzle angle: {{value: 27, unit: deg}}
-        # The speed controller starts from the shaft speed this takes.
+{actuators}        # The speed controller starts from the shaft speed this takes.
         cruise point:
             speed: {{value: {sail.speed:.6f}, unit: m/s}}
             thrust: {{value: {sail.thrust:.1f}, unit: N}}
@@ -1172,6 +1176,12 @@ def main() -> int:
         action="store_true",
         help="compare xdyn with the frequency domain first (needs --xdyn)",
     )
+    parser.add_argument(
+        "--engine-lag", type=float, default=1.0, help="of the water jet's shaft, s; 0 is instant"
+    )
+    parser.add_argument(
+        "--nozzle-rate", type=float, default=25.0, help="of the steering, deg/s; 0 is instant"
+    )
     args = parser.parse_args()
     # Killed, the script would otherwise leave its model servers listening.
     signal.signal(signal.SIGTERM, lambda number, _: sys.exit(128 + number))
@@ -1247,6 +1257,8 @@ def main() -> int:
         "beam": args.beam,
         "deadrise": args.deadrise,
         "length": float(triangles[..., 0].max()),
+        "engine_lag": args.engine_lag,
+        "nozzle_rate": args.nozzle_rate,
     }
     seas = {
         "calm": None,
