@@ -30,7 +30,8 @@ once as simulated (tow_<speed>kn.yml) and once with Savitsky's full method and n
 (savitsky_<speed>kn.yml). The difference in the force holding the surge velocity, plus an air
 drag, goes into the simulations as a resistance curve (drag.csv). The thrust of each speed is
 what it takes to tow the hull with that curve, so in calm water it is Savitsky's resistance plus
-the air drag. In waves it stays the same, and the speed is free to change. The planing runs need
+the air drag. In waves it stays the same, while the curve of a sea state also has the added
+resistance of Savitsky and Brown (1976), so the speed is free to drop. The planing runs need
 the Python package of xdyn_grpc with its stubs generated (mise run grpc:stubs); the script
 starts and stops the model server itself, on port 9002. --speeds with no value leaves them out.
 
@@ -47,8 +48,10 @@ hdb_phase = -arg(X) for Capytaine's complex force X.
 Limits. Linear potential flow solved at zero forward speed. Under way, Savitsky's calm-water
 forces are added to it, which nothing has validated together: no slamming, the wave orbital
 velocities are ignored, and the two may overlap in heave and pitch damping. The drag has no
-spray, appendage or added wave resistance, so waves do not slow the craft as they should. It is
-matched to Savitsky's resistance, not to his running trim, which is higher. Below 10 knots the
+spray or appendage resistance. The added resistance in waves comes from tests in head seas and
+is applied unchanged to any sea from ahead of the beam, on top of whatever mean force xdyn's own
+wave models have in surge. Below a wave height of 0.2 beams and a speed of 2 knots/sqrt(ft), it
+is scaled linearly to zero. The drag is matched to Savitsky's resistance, not to his running trim, which is higher. Below 10 knots the
 resistance curve is a straight line to zero, not a prediction. The air drag area is assumed.
 A hull thrown clear of the water may not come back, as radiation and diffraction forces keep
 acting on it: the summary stops there.
@@ -716,6 +719,28 @@ def measure_drag(
     return rows
 
 
+def added_resistance(case: dict, speed: float, hs: float, trim: float) -> float:
+    """Return the mean added resistance in irregular head seas, in N.
+
+    D. Savitsky and P. W. Brown, "Procedures for hydrodynamic evaluation of planing hulls in
+    smooth and rough water", Marine Technology, vol. 13, no. 4, 1976. `trim` is the calm-water
+    running trim in deg, `speed` in m/s. Fitted for 0.2 <= Hs/beam <= 0.7, 3 <= L/beam <= 5,
+    3 <= trim <= 7 and 2 <= knots/sqrt(length in ft) <= 6.
+    """
+    beam, deadrise, length = case["beam"], np.radians(case["deadrise"]), case["length"]
+    weight, slender = case["mass"] * case["g"], length / beam
+    loading = case["mass"] / (case["rho"] * beam**3)
+    unit = case["rho"] * case["g"] * beam**3
+    ratio = speed / KNOT / np.sqrt(length / 0.3048)
+    height = max(hs / beam, 0.2)
+    at_2 = unit * (66e-6 * (height + 0.5) * slender**3 / loading + 0.0043 * (trim - 4))
+    at_4 = weight * 0.3 * height / (1 + 2 * height) * (1.76 - trim / 6 - 2 * np.tan(deadrise) ** 3)
+    shape = 0.12 * case["deadrise"] - 21 * loading * (5.6 - slender) + 7.5 * (6 - slender)
+    at_6 = unit * 0.158 * height / (1 + height * shape)
+    fit = np.polyval(np.polyfit([2, 4, 6], [at_2, at_4, at_6], 2), np.clip(ratio, 2, 6))
+    return float(max(fit, 0) * min(ratio / 2, 1) * min(hs / (0.2 * beam), 1))
+
+
 def print_drag(rows: list[dict[str, float]]) -> None:
     columns = (
         ("speed_kn", "speed kn", ".1f", 1),
@@ -726,8 +751,10 @@ def print_drag(rows: list[dict[str, float]]) -> None:
         ("thrust_N", "thrust", ".2f", 1e-3),
         ("trim_deg", "trim deg", ".1f", 1),
         ("savitsky_trim_deg", "Savitsky", ".1f", 1),
+        ("waves_ss2_N", "ss2 adds", ".2f", 1e-3),
+        ("waves_ss3_N", "ss3 adds", ".2f", 1e-3),
     )
-    print("\nCalm-water drag")
+    print("\nDrag, in calm water and what each sea state adds to it")
     print("".join(f"{title:>10}" for _, title, _, _ in columns))
     for row in rows:
         print("".join(f"{row[key] * unit:>10{form}}" for key, _, form, unit in columns))
@@ -1107,6 +1134,7 @@ def main() -> int:
         "cog_mesh": [float(c) for c in cog],
         "cog_height": cog_height,
         "trim": trim,
+        "mass": args.mass,
         "inertia": inertia,
         "added_mass": added_mass,
         "viscous": viscous,
@@ -1171,11 +1199,27 @@ def main() -> int:
             drag = measure_drag(
                 args.xdyn, args.outdir, case, args.heading, grid, args.air_drag_area, pool
             )
+            # The data is for head seas: a sea from abaft the beam adds nothing here.
+            ahead = np.cos(np.radians(args.heading_waves_to - args.heading)) < 0
+            for row in drag:
+                for name in ("ss2", "ss3"):
+                    speed, hs = row["speed_kn"] * KNOT, seas[name][0]
+                    added = added_resistance(case, speed, hs, row["savitsky_trim_deg"])
+                    row[f"waves_{name}_N"] = added if ahead else 0.0
             print_drag(drag)
             write_csv(args.outdir / "drag.csv", drag)
-            curve = ((0.0, 0.0),) + tuple(
-                (row["speed_kn"] * KNOT, row["added_N"] + row["air_N"]) for row in drag
-            )
+
+            def curve(sea_name: str) -> tuple[tuple[float, float], ...]:
+                waves_add = f"waves_{sea_name}_N"
+                return ((0.0, 0.0),) + tuple(
+                    (
+                        row["speed_kn"] * KNOT,
+                        row["added_N"] + row["air_N"] + row.get(waves_add, 0.0),
+                    )
+                    for row in drag
+                )
+
+            curves = {name: curve(name) for name in seas}
             sails = {
                 row["speed_kn"]: Underway(
                     "",
@@ -1183,7 +1227,6 @@ def main() -> int:
                     row["thrust_N"],
                     row["height_m"],
                     np.radians(row["trim_deg"]),
-                    curve,
                 )
                 for row in drag
                 if row["speed_kn"] in speeds
@@ -1191,7 +1234,7 @@ def main() -> int:
         unmeasured = [name for name, knots, _ in wanted if knots not in sails]
         wanted = [run for run in wanted if run[1] in sails]
         for name, knots, sea_name in wanted:
-            sail = replace(sails[knots], model=f"planing {name}")
+            sail = replace(sails[knots], model=f"planing {name}", drag=curves[sea_name])
             sea_yaml = waves(sea_name, args.heading_waves_to)
             texts[name] = scenario(case, sea_yaml, heading=args.heading, sail=sail)
         print(f"Running {len(texts)} simulations of {args.duration:.0f} s...", flush=True)
