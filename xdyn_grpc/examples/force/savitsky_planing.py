@@ -28,7 +28,9 @@ xdyn's YAML, under `external forces`:
       gravity: {value: 9.81, unit: m/s^2}
 
 With `lift: dynamic`, keep a hydrostatic model in xdyn: only the speed-dependent part of the
-lift is added. The model includes the drag, so do not add a resistance curve on top of it.
+lift is added, and the drag is that of the dynamic lift alone, plus friction: less than Savitsky's
+resistance, by what tools/capytaine_seakeeping.py measures and adds as a resistance curve. With
+`lift: total` the drag is complete, so add no resistance curve for it.
 
 The hull is symmetric and runs straight: there is no sway force, roll or yaw moment, so a boat
 that is free to turn also needs a manoeuvring model.

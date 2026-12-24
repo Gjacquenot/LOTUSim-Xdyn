@@ -24,11 +24,15 @@ runs under way. --runs picks some of them by name, such as 'thrust_20kn_*'. With
 runs single regular waves and compares xdyn with the frequency-domain solution of the same data,
 which is how to tell that nothing was lost in the conversion for a new hull.
 
-The thrust of each speed is what it takes to tow the model at that speed in calm water: the
-force xdyn reports for holding the surge velocity (tow_<speed>kn.yml). In waves it stays the
-same, so the speed is free to change. The planing runs need the Python package of xdyn_grpc with
-its stubs generated (mise run grpc:stubs); the script starts and stops the model server itself,
-on port 9002. --speeds with no value leaves them out.
+The planing model, adding only the dynamic lift to the buoyancy of the mesh, has less drag than
+Savitsky's method does. To make it up, the hull is towed in calm water at a range of speeds,
+once as simulated (tow_<speed>kn.yml) and once with Savitsky's full method and no mesh buoyancy
+(savitsky_<speed>kn.yml). The difference in the force holding the surge velocity, plus an air
+drag, goes into the simulations as a resistance curve (drag.csv). The thrust of each speed is
+what it takes to tow the hull with that curve, so in calm water it is Savitsky's resistance plus
+the air drag. In waves it stays the same, and the speed is free to change. The planing runs need
+the Python package of xdyn_grpc with its stubs generated (mise run grpc:stubs); the script
+starts and stops the model server itself, on port 9002. --speeds with no value leaves them out.
 
 The defaults are the 10 m hull of test_data/tutorials/planing_usv.stl. The input mesh follows
 xdyn: x forward, y to starboard, z down, in metres, closed, with normals pointing outwards.
@@ -42,9 +46,13 @@ hdb_phase = -arg(X) for Capytaine's complex force X.
 
 Limits. Linear potential flow solved at zero forward speed. Under way, Savitsky's calm-water
 forces are added to it, which nothing has validated together: no slamming, the wave orbital
-velocities are ignored, and the two may overlap in heave and pitch damping. The drag, hence the
-thrust, has no wave-making, spray, air or appendage resistance. There is no manoeuvring model, so
-sideslip is only lightly damped. The viscous roll damping is assumed, not measured, and a soft
+velocities are ignored, and the two may overlap in heave and pitch damping. The drag has no
+spray, appendage or added wave resistance, so waves do not slow the craft as they should. It is
+matched to Savitsky's resistance, not to his running trim, which is higher. Below 10 knots the
+resistance curve is a straight line to zero, not a prediction. The air drag area is assumed.
+A hull thrown clear of the water may not come back, as radiation and diffraction forces keep
+acting on it: the summary stops there.
+There is no manoeuvring model, so sideslip is only lightly damped. The viscous roll damping is assumed, not measured, and a soft
 spring stands in for whatever holds a craft at rest. Radiation damping is solved up to 9 rad/s,
 where a small craft still has some: xdyn's memory function misses that tail, which shows as a few
 percent of error near the natural periods.
@@ -72,6 +80,9 @@ REPO = Path(__file__).resolve().parents[1]
 BODY = "usv"
 CONTROLLER = "heading keeping"
 KNOT = 1852 / 3600  # m/s
+RHO_AIR = 1.225  # kg/m^3
+# Where the resistance curve is measured. At 40 knots Savitsky alone diverges.
+DRAG_KNOTS = (10.0, 15.0, 20.0, 25.0, 30.0, 35.0)
 PORT = 9002  # the one the example server listens on
 # From z down, y to starboard to z up, y to port, for forces, moments and motions alike.
 FLIP = np.diag([1.0, -1.0, -1.0, 1.0, -1.0, -1.0])
@@ -336,9 +347,11 @@ class Underway:
     thrust: float | None = None  # N along the hull, through the centre of gravity
     height: float | None = None  # of the centre of gravity above the water, at the start
     trim: float | None = None  # rad, bow up, at the start
+    drag: tuple[tuple[float, float], ...] = ()  # (m/s, N) on top of the planing model's
+    savitsky_alone: bool = False  # his full lift, in place of the buoyancy of the mesh
 
 
-def planing_model(case: dict, name: str) -> str:
+def planing_model(case: dict, name: str, lift: str) -> str:
     # The mesh's origin is the keel at the transom, seen here from the centre of gravity.
     x, y, z = (-c for c in case["cog_mesh"])
     return f"""      - model: grpc
@@ -352,11 +365,19 @@ def planing_model(case: dict, name: str) -> str:
             z: {{value: {z}, unit: m}}
         keel inclination: {{value: 0, unit: deg}}
         maximum wetted length: {{value: {case["length"]:.3f}, unit: m}}
-        # The buoyancy is already there, from the mesh.
-        lift: dynamic
+        lift: {lift}  # dynamic when the mesh already gives the buoyancy
         water density: {{value: {case["rho"]}, unit: kg/m^3}}
         kinematic viscosity: {{value: 1.18e-6, unit: m^2/s}}
         gravity: {{value: {case["g"]}, unit: m/s^2}}
+"""
+
+
+def resistance_curve(drag: tuple[tuple[float, float], ...]) -> str:
+    speeds, forces = zip(*drag, strict=True)
+    return f"""      # What the planing model lacks of Savitsky's calm-water resistance, and the air drag.
+      - model: resistance curve
+        speed: {{unit: m/s, values: [{", ".join(f"{v:.8g}" for v in speeds)}]}}
+        resistance: {{unit: N, values: [{", ".join(f"{f:.1f}" for f in forces)}]}}
 """
 
 
@@ -407,6 +428,7 @@ def scenario(
             y: {value: 0, unit: m}
             z: {value: 0, unit: m}"""
     zero = "{value: 0, unit: m}"
+    buoyancy = "      - model: non-linear hydrostatic (fast)\n"
     cog = case["cog_mesh"]
     forced = dict.fromkeys(held, 0)
     added_mass, underway = case["added_mass"], ""
@@ -465,7 +487,11 @@ def scenario(
     if not sail:
         forces = keeping_spring(stiffness)
     else:
-        forces = planing_model(case, sail.model)
+        lift = "total" if sail.savitsky_alone else "dynamic"
+        buoyancy = "" if sail.savitsky_alone else buoyancy
+        forces = planing_model(case, sail.model, lift)
+        if sail.drag:
+            forces += resistance_curve(sail.drag)
         if sail.thrust is not None:
             forces += thruster(sail.thrust)
     return f"""# Written by tools/capytaine_seakeeping.py.
@@ -523,8 +549,7 @@ bodies:
 {matrix_yaml(added_mass, "            ")}
 {hold}    external forces:
       - model: gravity
-      - model: non-linear hydrostatic (fast)
-      - model: non-linear Froude-Krylov
+{buoyancy}      - model: non-linear Froude-Krylov
 {diffraction}      - model: radiation damping
         hdb: hull.hdb
         type of quadrature for cos transform: simpson
@@ -625,28 +650,103 @@ def summarise(out: dict[str, np.ndarray], duration: float) -> None:
         print(f"peak yaw moment of the controller: {np.abs(out[moment][keep]).max():.0f} N.m")
 
 
-def thrust_for(
-    xdyn: Path, folder: Path, case: dict, speed: float, heading: float, name: str
-) -> Underway:
-    """Tow the hull at `speed` in calm water and read the thrust that would take over."""
-    text = scenario(case, None, heading=heading, sail=Underway(f"planing {name}", speed))
+def tow(
+    xdyn: Path, folder: Path, case: dict, heading: float, sail: Underway, name: str
+) -> tuple[float, float, float]:
+    """Tow the hull in calm water; return the force it takes, its height and its trim."""
+    text = scenario(case, None, heading=heading, sail=sail)
     out = simulate(xdyn, folder, name, text, 80, 0.05)
     force = out[f"Fx(blocked states {BODY} {BODY})"][out["t"] > 70]
     if np.ptp(force) > 0.01 * force.mean():
         raise SystemExit(
-            f"towed at {speed:.1f} m/s, the hull reaches no steady state: see {name}.csv"
+            f"towed at {sail.speed:.1f} m/s, the hull reaches no steady state: see {name}.csv"
         )
-    return Underway(
-        "",
-        speed,
+    return (
         float(force.mean()),
         -float(out[f"z({BODY})"][-1]),
         float(out[f"theta({BODY})"][-1]),
     )
 
 
+def measure_drag(
+    xdyn: Path,
+    folder: Path,
+    case: dict,
+    heading: float,
+    speeds: list[float],
+    air_drag_area: float,
+    pool: ThreadPoolExecutor,
+) -> list[dict[str, float]]:
+    """Return, for each speed in knots, what the planing model lacks and the thrust with it."""
+
+    def towed(job: tuple[float, bool]) -> tuple[float, float, float] | None:
+        knots, alone = job
+        name = f"{'savitsky' if alone else 'tow'}_{knots:g}kn"
+        sail = Underway(f"planing {name}", knots * KNOT, savitsky_alone=alone)
+        try:
+            return tow(xdyn, folder, case, heading, sail, name)
+        except SystemExit as failure:
+            print(failure, flush=True)
+            return None
+
+    jobs = [(knots, alone) for knots in speeds for alone in (False, True)]
+    results = dict(zip(jobs, pool.map(towed, jobs), strict=True))
+    rows = []
+    for knots in speeds:
+        if not (results[knots, False] and results[knots, True]):
+            print(f"no drag measured at {knots:g} knots", flush=True)
+            continue
+        model, height, trim = results[knots, False]
+        savitsky, _, savitsky_trim = results[knots, True]
+        missing = max(savitsky - model, 0.0)  # a curve cannot push the hull
+        air = 0.5 * RHO_AIR * air_drag_area * (knots * KNOT) ** 2
+        rows.append(
+            {
+                "speed_kn": knots,
+                "model_N": model,
+                "savitsky_N": savitsky,
+                "added_N": missing,
+                "air_N": air,
+                "thrust_N": model + missing + air,
+                "trim_deg": np.degrees(trim),
+                "savitsky_trim_deg": np.degrees(savitsky_trim),
+                "height_m": height,
+            }
+        )
+    return rows
+
+
+def print_drag(rows: list[dict[str, float]]) -> None:
+    columns = (
+        ("speed_kn", "speed kn", ".1f", 1),
+        ("model_N", "model kN", ".2f", 1e-3),
+        ("savitsky_N", "Savitsky", ".2f", 1e-3),
+        ("added_N", "added", ".2f", 1e-3),
+        ("air_N", "air", ".2f", 1e-3),
+        ("thrust_N", "thrust", ".2f", 1e-3),
+        ("trim_deg", "trim deg", ".1f", 1),
+        ("savitsky_trim_deg", "Savitsky", ".1f", 1),
+    )
+    print("\nCalm-water drag")
+    print("".join(f"{title:>10}" for _, title, _, _ in columns))
+    for row in rows:
+        print("".join(f"{row[key] * unit:>10{form}}" for key, _, form, unit in columns))
+
+
+def write_csv(path: Path, rows: list[dict]) -> None:
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def underway_figures(out: dict[str, np.ndarray], duration: float) -> dict[str, float]:
-    keep = out["t"] > min(20.0, duration / 4)
+    # Once thrown clear of the water, linear radiation and diffraction keep acting on the hull and
+    # nothing that follows means anything.
+    tilt = np.maximum(np.abs(out[f"theta({BODY})"]), np.abs(out[f"phi({BODY})"]))
+    lost = out["t"][tilt > np.radians(20)]
+    valid = max(lost[0] - 3, 1.0) if lost.size else duration
+    keep = (out["t"] > min(20.0, valid / 4)) & (out["t"] <= valid)
     t, x, y = (out[key][keep] for key in ("t", f"x({BODY})", f"y({BODY})"))
     speed = np.hypot(np.gradient(x, t), np.gradient(y, t)) / KNOT
     degrees = 180 / np.pi
@@ -655,6 +755,7 @@ def underway_figures(out: dict[str, np.ndarray], duration: float) -> dict[str, f
     trim = out[f"planing_trim({BODY})"][keep]
     moment = out[f"Mz({CONTROLLER} {BODY} {BODY})"][keep]
     return {
+        "valid_s": valid,
         "speed_kn": speed.mean(),
         "speed_min_kn": speed.min(),
         "speed_max_kn": speed.max(),
@@ -683,6 +784,7 @@ def print_underway(rows: list[dict]) -> None:
         ("drift_deg", "drift", ".1f"),
         ("yaw_moment_max_kNm", "yaw kNm", ".2f"),
         ("trim_outside_data_pct", "outside %", ".0f"),
+        ("valid_s", "valid s", ".0f"),
     )
     print("\nUnder way. Angles in deg; heave, roll and pitch are standard deviations.")
     print(f"{'run':<22}" + "".join(f"{title:>10}" for _, title, _ in columns))
@@ -923,6 +1025,12 @@ def main() -> int:
         help="speeds of the runs under way",
     )
     parser.add_argument("--runs", default="*", help="simulate only the runs of matching names")
+    parser.add_argument(
+        "--air-drag-area",
+        type=float,
+        default=1.5,
+        help="drag coefficient times frontal area above water, m^2",
+    )
     parser.add_argument("--beam", type=float, default=2.5, help="beam at the chine, m")
     parser.add_argument("--deadrise", type=float, default=18.0, help="deg")
     parser.add_argument("--duration", type=float, default=200.0, help="s")
@@ -1051,26 +1159,44 @@ def main() -> int:
     # Each is a separate xdyn process on one core, so they run side by side.
     server = planing_server(args.outdir) if wanted else contextlib.nullcontext()
     with server, ThreadPoolExecutor(os.cpu_count()) as pool:
-        sails = {}
+        sails, unmeasured = {}, []
         if wanted:
-            speeds = sorted({knots for _, knots, _ in wanted})
+            speeds = {knots for _, knots, _ in wanted}
+            # Far enough past the fastest for the speed it gains in waves.
+            top = next((v for v in DRAG_KNOTS if v >= 1.25 * max(speeds)), DRAG_KNOTS[-1])
+            grid = sorted(speeds | {v for v in DRAG_KNOTS if v <= top})
             print(
-                f"\nTowing in calm water to find the thrust of {len(speeds)} speeds...", flush=True
+                f"\nTowing in calm water at {len(grid)} speeds to measure the drag...", flush=True
             )
-            towed = pool.map(
-                lambda knots: thrust_for(
-                    args.xdyn, args.outdir, case, knots * KNOT, args.heading, f"tow_{knots:g}kn"
-                ),
-                speeds,
+            drag = measure_drag(
+                args.xdyn, args.outdir, case, args.heading, grid, args.air_drag_area, pool
             )
-            sails = dict(zip(speeds, towed, strict=True))
+            print_drag(drag)
+            write_csv(args.outdir / "drag.csv", drag)
+            curve = ((0.0, 0.0),) + tuple(
+                (row["speed_kn"] * KNOT, row["added_N"] + row["air_N"]) for row in drag
+            )
+            sails = {
+                row["speed_kn"]: Underway(
+                    "",
+                    row["speed_kn"] * KNOT,
+                    row["thrust_N"],
+                    row["height_m"],
+                    np.radians(row["trim_deg"]),
+                    curve,
+                )
+                for row in drag
+                if row["speed_kn"] in speeds
+            }
+        unmeasured = [name for name, knots, _ in wanted if knots not in sails]
+        wanted = [run for run in wanted if run[1] in sails]
         for name, knots, sea_name in wanted:
             sail = replace(sails[knots], model=f"planing {name}")
             sea_yaml = waves(sea_name, args.heading_waves_to)
             texts[name] = scenario(case, sea_yaml, heading=args.heading, sail=sail)
         print(f"Running {len(texts)} simulations of {args.duration:.0f} s...", flush=True)
         outputs = dict(zip(texts, pool.map(run, texts), strict=True))
-    failed = [name for name, out in outputs.items() if out is None]
+    failed = unmeasured + [name for name, out in outputs.items() if out is None]
     outputs = {name: out for name, out in outputs.items() if out is not None}
 
     for name, out in outputs.items():
@@ -1088,10 +1214,10 @@ def main() -> int:
     ]
     if rows:
         print_underway(rows)
-        with (args.outdir / "summary.csv").open("w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=list(rows[0]))
-            writer.writeheader()
-            writer.writerows(rows)
+        for row in rows:
+            if row["valid_s"] < args.duration:
+                print(f"{row['run']}: the hull is thrown clear, its figures stop before that")
+        write_csv(args.outdir / "summary.csv", rows)
     print(f"\ntime series in the .csv files of {args.outdir}")
     if failed:
         print(f"FAILED: {', '.join(failed)}")
