@@ -63,3 +63,32 @@ def test_the_nozzle_put_over_turns_the_hull_to_starboard(serve, run_xdyn, work, 
     assert last["manoeuvring_sway_force(usv)"] > 0
     assert last["phi(usv)"] > 0  # leaning into the turn
     assert last["manoeuvring_transom_draft(usv)"] > 0.2
+
+
+def test_a_zig_zag_reverses_the_nozzle_on_the_heading(serve, run_xdyn, work, examples):
+    serve("zigzag", sys.executable, examples / "controller/zigzag.py", port=9006)
+    yml = (work / "water_jet_usv.yml").read_text()
+    zigzag = """commands:
+  - name: water jet
+    t: [0, 100]
+    rpm: {unit: rad/s, values: [180, 180]}
+controllers:
+  - type: grpc
+    name: zig-zag
+    url: localhost:9006
+    dt: 0.05
+    command: water jet(nozzle)
+    nozzle angle: {value: 10, unit: deg}
+    heading change: {value: 10, unit: deg}
+    start: {value: 2, unit: s}
+"""
+    (work / "zigzag.yml").write_text(yml[: yml.index("setpoints:")] + zigzag)
+
+    rows = sail(serve, run_xdyn, work, examples, "zigzag.yml", 30)
+
+    order = [row["jet_nozzle_demand(usv)"] for row in rows]
+    reversals = [i for i in range(1, len(order)) if order[i] * order[i - 1] < 0]
+    assert len(reversals) >= 3
+    first, second = reversals[:2]
+    assert rows[first]["psi(usv)"] == pytest.approx(math.radians(10), abs=0.02)
+    assert rows[second]["psi(usv)"] == pytest.approx(math.radians(-10), abs=0.02)

@@ -23,13 +23,17 @@ It floats the hull at its equilibrium, solves radiation and diffraction, and wri
   surge speed drives its shaft, and one on the heading its nozzle;
 - turn_<speed>kn_<nozzle>deg.yml, with --xdyn only: turning circles in calm water, the shaft held
   at the speed it takes to go straight and the nozzle put over after 10 s, at 10 and 27 deg
-  (--turns).
+  (--turns);
+- zigzag_<speed>kn_<nozzle>deg.yml, with --xdyn only: zig-zags in calm water, 10/10 and 20/20
+  (--zigzags): the nozzle is reversed each time the heading has changed by as much as its own
+  angle, by the gRPC controller of xdyn_grpc/examples/controller/zigzag.py. 60 s are enough.
 
 Every run under way also has the sway force, yaw and roll moments of
 xdyn_grpc/examples/force/hull_manoeuvring.py, along the keel line read from the mesh.
 
 With --xdyn it also runs the simulations, summarises the motions and writes summary.csv for the
-constant-thrust runs, jet_summary.csv for the water jet's and turn_summary.csv for the turns.
+constant-thrust runs, jet_summary.csv for the water jet's, turn_summary.csv for the turns and
+zigzag_summary.csv for the zig-zags.
 --runs picks some of them by name, such as 'jet_20kn_*'. With --check it first runs single regular
 waves and compares xdyn with the frequency-domain solution of the same data, which is how to tell
 that nothing was lost in the conversion for a new hull.
@@ -43,8 +47,8 @@ what it takes to tow the hull with that curve, so in calm water it is Savitsky's
 the air drag. In waves it stays the same, while the curve of a sea state also has the added
 resistance of Savitsky and Brown (1976), so the speed is free to drop. The planing runs need
 the Python package of xdyn_grpc with its stubs generated (mise run grpc:stubs); the script
-starts and stops the model servers itself, on ports 9002, 9004 and 9005. --speeds with no value
-leaves them out.
+starts and stops the model servers itself, on ports 9002, 9004 and 9005, and one per zig-zag from
+9006. --speeds with no value leaves them out.
 
 The defaults are the 10 m hull of test_data/tutorials/planing_usv.stl. The input mesh follows
 xdyn: x forward, y to starboard, z down, in metres, closed, with normals pointing outwards.
@@ -68,7 +72,8 @@ A hull thrown clear of the water may not come back, as radiation and diffraction
 acting on it: the summary stops there.
 The manoeuvring forces come from slender-body theory and an assumed cross-flow drag coefficient,
 fitted to no trial of this hull. The heel in a turn hangs on where the side force is taken to act
-on the V bottom.
+on the V bottom, and past some 30 deg neither planing nor manoeuvring forces mean much: both take
+the immersed depth along the keel alone.
 The water jet's pump is not a product's, and its shaft lag and steering rate are assumed. The
 viscous roll damping is
 assumed, not measured, and a soft spring stands in for whatever holds a craft at rest. Radiation
@@ -105,7 +110,10 @@ PORT = 9002  # the one the example server listens on
 JET_PORT = 9004
 MANOEUVRING_PORT = 9005
 CROSS_FLOW_DRAG = 1.0  # of a hard-chine section moving sideways, assumed
-TURN_START = 10.0  # s, when the nozzle of a turning circle is put over
+TURN_START = 10.0  # s, when the nozzle of a turning circle or a zig-zag is put over
+ZIGZAG_PORT = 9006  # the first one: each zig-zag has its controller's server
+ZIGZAG_DURATION = 60.0  # s
+HEEL_LIMIT = 30.0  # deg, past which a manoeuvre is flagged
 JET_MAX_SPEED = 260.0  # rad/s
 # From z down, y to starboard to z up, y to port, for forces, moments and motions alike.
 FLIP = np.diag([1.0, -1.0, -1.0, 1.0, -1.0, -1.0])
@@ -391,6 +399,7 @@ class Underway:
     savitsky_alone: bool = False  # his full lift, in place of the buoyancy of the mesh
     manoeuvring: str = ""  # name of the sway and yaw model, one per simulation
     turn: float | None = None  # deg of nozzle in a turning circle, in place of the controllers
+    zigzag: tuple[float, int] | None = None  # deg of a zig-zag and the port of its controller
 
 
 def planing_model(case: dict, name: str, lift: str) -> str:
@@ -531,6 +540,25 @@ def turn_commands(sail: Underway) -> str:
 """
 
 
+def zigzag_commands(sail: Underway) -> str:
+    angle, port = sail.zigzag
+    return f"""commands:
+  # A zero `rpm` is the shaft speed of the cruise point.
+  - name: {sail.jet}
+    t: [0, 100000]
+    rpm: {{unit: rad/s, values: [0, 0]}}
+controllers:
+  - type: grpc
+    name: zig-zag {sail.jet}
+    url: localhost:{port}
+    dt: 0.05
+    command: {sail.jet}(nozzle)
+    nozzle angle: {{value: {angle}, unit: deg}}
+    heading change: {{value: {angle}, unit: deg}}
+    start: {{value: {TURN_START}, unit: s}}
+"""
+
+
 def keeping_spring(stiffness: np.ndarray) -> str:
     return f"""      # The hull has no propulsion here, and waves would turn it beam on within a minute. A 30 s
       # spring holds it without restraining the wave-frequency motions.
@@ -597,7 +625,9 @@ def scenario(
     controller, commands = "", ""
     if heading is not None:
         damping[5, 5] = stiffness[5, 5] = 0
-    if sail and sail.turn is not None:
+    if sail and sail.zigzag:
+        commands = zigzag_commands(sail)
+    elif sail and sail.turn is not None:
         commands = turn_commands(sail)
     elif sail and sail.jet:
         commands = jet_controllers(sail, heading or 0)
@@ -739,8 +769,8 @@ def sea(hs: float, peak_period: float, gamma: float, towards: float) -> str:
 
 
 @contextlib.contextmanager
-def model_server(folder: Path, example: str, port: int):
-    """Serve a force model of xdyn_grpc's examples for as long as the block runs."""
+def model_server(folder: Path, example: str, port: int, *arguments: str):
+    """Serve a model of xdyn_grpc's examples for as long as the block runs."""
 
     def listening() -> bool:
         with contextlib.suppress(OSError), socket.create_connection(("localhost", port), 1):
@@ -753,8 +783,8 @@ def model_server(folder: Path, example: str, port: int):
         )
     project = REPO / "xdyn_grpc"
     command = ["uv", "run", "--project", str(project), "python"]
-    command.append(str(project / f"examples/force/{example}.py"))
-    log = folder / f"{example}.log"
+    command += [str(project / f"examples/{example}.py"), *arguments]
+    log = folder / f"{'_'.join((Path(example).name, *arguments))}.log"
     with log.open("w") as f:
         server = subprocess.Popen(command, stdout=f, stderr=f, start_new_session=True)
     try:
@@ -981,13 +1011,18 @@ JET_COLUMNS = (
 )
 
 
-def turn_figures(out: dict[str, np.ndarray], duration: float) -> dict[str, float]:
+def manoeuvre_valid(out: dict[str, np.ndarray], duration: float) -> float:
+    """Return until when a turn or a zig-zag means something, in s."""
     # A planing hull banks hard in a turn, so only a heel beyond that is taken for a capsize.
     tilted = (np.abs(out[f"theta({BODY})"]) > np.radians(20)) | (
         np.abs(out[f"phi({BODY})"]) > np.radians(45)
     )
     lost = out["t"][tilted]
-    valid = max(lost[0] - 3, TURN_START + 1) if lost.size else duration
+    return max(lost[0] - 3, TURN_START + 1) if lost.size else duration
+
+
+def turn_figures(out: dict[str, np.ndarray], duration: float) -> dict[str, float]:
+    valid = manoeuvre_valid(out, duration)
     keep = out["t"] <= valid
     t, x, y, u, v, phi = (
         out[key if key == "t" else f"{key}({BODY})"][keep]
@@ -1037,6 +1072,63 @@ TURN_COLUMNS = (
     ("heel_max_deg", "heel max", ".0f"),
     ("valid_s", "valid s", ".0f"),
 )
+
+
+def zigzag_figures(
+    out: dict[str, np.ndarray], angle: float, length: float, duration: float
+) -> dict[str, float]:
+    valid = manoeuvre_valid(out, duration)
+    keep = out["t"] <= valid
+    t, x, y, phi, order = (
+        out[key if key == "t" else f"{key}({BODY})"][keep]
+        for key in ("t", "x", "y", "phi", "jet_nozzle_demand")
+    )
+    psi = np.unwrap(out[f"psi({BODY})"][keep])
+    start = np.searchsorted(t, TURN_START)
+    turned = np.degrees(psi - psi[start])
+    reversals = np.nonzero(order[1:] * order[:-1] < 0)[0] + 1
+    first, second, third = (*reversals[:3], None, None, None)[:3]
+    path = np.concatenate([[0], np.cumsum(np.hypot(np.diff(x), np.diff(y)))])
+    speed = np.hypot(np.gradient(x, t), np.gradient(y, t)) / KNOT
+    return {
+        "approach_kn": speed[start],
+        "slowest_kn": speed[start:].min(),
+        # To the first reversal: how soon the hull answers the steering.
+        "check_s": np.nan if first is None else t[first] - TURN_START,
+        "check_lengths": np.nan if first is None else (path[first] - path[start]) / length,
+        "overshoot1_deg": np.nan if second is None else turned[first:second].max() - angle,
+        "overshoot2_deg": np.nan if third is None else -turned[second:third].min() - angle,
+        "period_s": np.nan if third is None else t[third] - t[first],
+        "heel_max_deg": np.degrees(np.abs(phi).max()),
+        "valid_s": valid,
+    }
+
+
+ZIGZAG_COLUMNS = (
+    ("nozzle_deg", "angle", ".0f"),
+    ("approach_kn", "from kn", ".1f"),
+    ("slowest_kn", "slowest", ".1f"),
+    ("check_s", "answer s", ".1f"),
+    ("check_lengths", "lengths", ".1f"),
+    ("overshoot1_deg", "over 1", ".1f"),
+    ("overshoot2_deg", "over 2", ".1f"),
+    ("period_s", "period s", ".1f"),
+    ("heel_max_deg", "heel max", ".0f"),
+    ("valid_s", "valid s", ".0f"),
+)
+
+
+def print_manoeuvres(title: str, rows: list[dict], columns: tuple) -> None:
+    print(f"\n{title}")
+    print(f"{'run':<22}" + "".join(f"{name:>10}" for _, name, _ in columns))
+    for row in rows:
+        print(f"{row['run']:<22}" + "".join(f"{row[k]:>10{f}}" for k, _, f in columns))
+    for row in rows:
+        if row["heel_max_deg"] > HEEL_LIMIT:
+            print(
+                f"{row['run']}: past {HEEL_LIMIT:.0f} deg of heel, the keel line alone no longer "
+                "describes the immersed hull"
+            )
 
 
 def print_underway(title: str, rows: list[dict], columns: tuple) -> None:
@@ -1311,6 +1403,14 @@ def main() -> int:
         metavar="DEG",
         help="nozzle angles of the turning circles",
     )
+    parser.add_argument(
+        "--zigzags",
+        type=float,
+        nargs="*",
+        default=[10.0, 20.0],
+        metavar="DEG",
+        help="angles of the zig-zags, of the nozzle and of the heading change alike",
+    )
     args = parser.parse_args()
     # Killed, the script would otherwise leave its model servers listening.
     signal.signal(signal.SIGTERM, lambda number, _: sys.exit(128 + number))
@@ -1326,6 +1426,8 @@ def main() -> int:
         parser.error(f"--speeds are at least {slowest:.1f} knots, where planing sets in")
     if not all(0 < abs(angle) <= 27 for angle in args.turns):
         parser.error("--turns are nozzle angles other than 0, within 27 deg")
+    if not all(0 < angle <= 27 for angle in args.zigzags):
+        parser.error("--zigzags are angles above 0, up to 27 deg")
     cog = np.array(args.cog)
     if abs(cog[1]) > 1e-9:
         parser.error("the hull is floated without heel, so the centre of gravity must have Y = 0")
@@ -1424,33 +1526,39 @@ def main() -> int:
         for sea_name in seas
         if fnmatch.fnmatch(f"{drive}_{knots:g}kn_{sea_name}", args.runs)
     ]
-    turns = {
-        f"turn_{knots:g}kn_{angle:g}deg": angle for knots in args.speeds for angle in args.turns
-    }
-    wanted += [
-        (name, knots, "calm")
-        for knots in args.speeds
-        for name, angle in turns.items()
-        if name == f"turn_{knots:g}kn_{angle:g}deg" and fnmatch.fnmatch(name, args.runs)
-    ]
+    turns, zigzags = {}, {}
+    manoeuvres = (("turn", args.turns, turns), ("zigzag", args.zigzags, zigzags))
+    for kind, angles, found in manoeuvres:
+        for knots in args.speeds:
+            for angle in angles:
+                name = f"{kind}_{knots:g}kn_{angle:g}deg"
+                if fnmatch.fnmatch(name, args.runs):
+                    found[name] = angle
+                    wanted.append((name, knots, "calm"))
+    ports = {name: ZIGZAG_PORT + i for i, name in enumerate(zigzags)}
     if not texts and not wanted:
         raise SystemExit(f"no run matches {args.runs!r}")
 
     def run(name: str) -> dict[str, np.ndarray] | None:
+        duration = min(args.duration, ZIGZAG_DURATION) if name in zigzags else args.duration
         try:
-            return simulate(args.xdyn, args.outdir, name, texts[name], args.duration, 0.05)
+            return simulate(args.xdyn, args.outdir, name, texts[name], duration, 0.05)
         except SystemExit as failure:  # one run diverging must not lose the others
             print(failure, flush=True)
             return None
 
     # Each is a separate xdyn process on one core, so they run side by side.
-    planing = jet = manoeuvring = contextlib.nullcontext()
-    if wanted:
-        planing = model_server(args.outdir, "savitsky_planing", PORT)
-        manoeuvring = model_server(args.outdir, "hull_manoeuvring", MANOEUVRING_PORT)
-    if any(name.startswith(("jet", "turn")) for name, _, _ in wanted):
-        jet = model_server(args.outdir, "water_jet", JET_PORT)
-    with planing, manoeuvring, jet, ThreadPoolExecutor(os.cpu_count()) as pool:
+    jetted = ("jet", "turn", "zigzag")
+    with contextlib.ExitStack() as servers, ThreadPoolExecutor(os.cpu_count()) as pool:
+        if wanted:
+            servers.enter_context(model_server(args.outdir, "force/savitsky_planing", PORT))
+            servers.enter_context(
+                model_server(args.outdir, "force/hull_manoeuvring", MANOEUVRING_PORT)
+            )
+        if any(name.startswith(jetted) for name, _, _ in wanted):
+            servers.enter_context(model_server(args.outdir, "force/water_jet", JET_PORT))
+        for port in ports.values():
+            servers.enter_context(model_server(args.outdir, "controller/zigzag", port, str(port)))
         sails, unmeasured = {}, []
         if wanted:
             speeds = {knots for _, knots, _ in wanted}
@@ -1504,12 +1612,17 @@ def main() -> int:
                 manoeuvring=f"manoeuvring {name}",
                 drag=curves[sea_name],
             )
-            if name.startswith(("jet", "turn")):
+            if name.startswith(jetted):
                 sail = replace(sail, jet=f"water jet {name}", turn=turns.get(name))
+            if name in zigzags:
+                sail = replace(sail, zigzag=(zigzags[name], ports[name]))
             sea_yaml = waves(sea_name, args.heading_waves_to)
-            heading = None if name in turns else args.heading
+            heading = None if name in turns or name in zigzags else args.heading
             texts[name] = scenario(case, sea_yaml, heading=heading, sail=sail)
-        print(f"Running {len(texts)} simulations of {args.duration:.0f} s...", flush=True)
+        lengths = f"{args.duration:.0f} s"
+        if zigzags:
+            lengths += f", the zig-zags {min(args.duration, ZIGZAG_DURATION):.0f} s"
+        print(f"Running {len(texts)} simulations of {lengths}...", flush=True)
         outputs = dict(zip(texts, pool.map(run, texts), strict=True))
     failed = unmeasured + [name for name, out in outputs.items() if out is None]
     outputs = {name: out for name, out in outputs.items() if out is not None}
@@ -1542,11 +1655,25 @@ def main() -> int:
         if name in turns and name in outputs
     ]
     if rows:
-        print("\nTurning circles in calm water. Lengths in m, angles in deg.")
-        print(f"{'run':<22}" + "".join(f"{name:>10}" for _, name, _ in TURN_COLUMNS))
-        for row in rows:
-            print(f"{row['run']:<22}" + "".join(f"{row[k]:>10{f}}" for k, _, f in TURN_COLUMNS))
+        print_manoeuvres(
+            "Turning circles in calm water. Lengths in m, angles in deg.", rows, TURN_COLUMNS
+        )
         write_csv(args.outdir / "turn_summary.csv", rows)
+    rows = [
+        {"run": name, "nozzle_deg": zigzags[name]}
+        | zigzag_figures(
+            outputs[name], zigzags[name], case["length"], min(args.duration, ZIGZAG_DURATION)
+        )
+        for name, _, _ in wanted
+        if name in zigzags and name in outputs
+    ]
+    if rows:
+        print_manoeuvres(
+            "Zig-zags in calm water. Overshoots and heel in deg, lengths in boat lengths.",
+            rows,
+            ZIGZAG_COLUMNS,
+        )
+        write_csv(args.outdir / "zigzag_summary.csv", rows)
     print(f"\ntime series in the .csv files of {args.outdir}")
     if failed:
         print(f"FAILED: {', '.join(failed)}")
