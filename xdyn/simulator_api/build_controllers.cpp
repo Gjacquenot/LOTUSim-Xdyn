@@ -9,6 +9,7 @@
 #include "ssc/solver/Scheduler.hpp"
 
 #include "xdyn/controllers/Controller.hpp"
+#include "xdyn/core/Body.hpp"
 #include "xdyn/core/Sim.hpp"
 #include "xdyn/simulator_api/model_tables.hpp"
 #include "xdyn/yaml_parser/check_input_yaml.hpp"
@@ -40,6 +41,13 @@ std::vector<std::shared_ptr<ssc::solver::DiscreteSystem>> get_initialized_contro
 {
     const auto controllers = build_controllers(tstart, yaml_controllers, yaml_commands, sys);
     sys.set_discrete_state("t", scheduler.get_time());
+    // Until the solver first evaluates a body, it only knows its initial velocities: a controller
+    // would read a position and an attitude of zero.
+    for (const auto& body : sys.get_bodies()) {
+        if (body->get_states().x.is_empty()) {
+            body->update_body_states(sys.state, tstart);
+        }
+    }
     for (const auto& controller : controllers) {
         controller->initialize(scheduler, sys);
     }
