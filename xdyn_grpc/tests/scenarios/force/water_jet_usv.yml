@@ -1,0 +1,138 @@
+# A 10 m V-bottom USV planing under a water jet: PID controllers on the surge speed and on the
+# heading drive the shaft speed and the nozzle of examples/force/water_jet.py.
+rotations convention: [psi, theta', phi'']
+
+environmental constants:
+    g: {value: 9.81, unit: m/s^2}
+    rho: {value: 1025, unit: kg/m^3}
+    nu: {value: 1.18e-6, unit: m^2/s}
+environment models:
+  - model: no waves
+    constant sea elevation in NED frame: {value: 0, unit: m}
+
+bodies:
+  - name: usv
+    mesh: planing_usv.stl
+    # The body frame is at the centre of gravity: 3.5 m ahead of the transom, 0.7 m above the keel.
+    position of body frame relative to mesh:
+        frame: mesh
+        x: {value: 3.5, unit: m}
+        y: {value: 0, unit: m}
+        z: {value: -0.7, unit: m}
+        phi: {value: 0, unit: rad}
+        theta: {value: 0, unit: rad}
+        psi: {value: 0, unit: rad}
+    initial position of body frame relative to NED:
+        frame: NED
+        x: {value: 0, unit: m}
+        y: {value: 0, unit: m}
+        z: {value: -0.4, unit: m}
+        phi: {value: 0, unit: deg}
+        theta: {value: 3, unit: deg}
+        psi: {value: 0, unit: deg}
+    initial velocity of body frame relative to NED:
+        frame: usv
+        u: {value: 10, unit: m/s}
+        v: {value: 0, unit: m/s}
+        # u tan(theta): no vertical velocity, or the hull starts off climbing.
+        w: {value: 0.524, unit: m/s}
+        p: {value: 0, unit: rad/s}
+        q: {value: 0, unit: rad/s}
+        r: {value: 0, unit: rad/s}
+    dynamics:
+        hydrodynamic forces calculation point in body frame:
+            x: {value: 0, unit: m}
+            y: {value: 0, unit: m}
+            z: {value: 0, unit: m}
+        centre of inertia:
+            frame: usv
+            x: {value: 0, unit: m}
+            y: {value: 0, unit: m}
+            z: {value: 0, unit: m}
+        rigid body inertia matrix at the center of gravity and projected in the body frame:
+            row 1: [4500,0,0,0,0,0]
+            row 2: [0,4500,0,0,0,0]
+            row 3: [0,0,4500,0,0,0]
+            row 4: [0,0,0,4500,0,0]
+            row 5: [0,0,0,0,28000,0]
+            row 6: [0,0,0,0,0,28000]
+        # Placeholders: they shape the transient, not the steady running attitude.
+        added mass matrix at the center of gravity and projected in the body frame:
+            row 1: [225,0,0,0,0,0]
+            row 2: [0,2700,0,0,0,0]
+            row 3: [0,0,4500,0,0,0]
+            row 4: [0,0,0,1000,0,0]
+            row 5: [0,0,0,0,20000,0]
+            row 6: [0,0,0,0,0,8000]
+    external forces:
+      - model: gravity
+      - model: non-linear hydrostatic (fast)
+      - model: grpc
+        name: planing
+        url: localhost:9002
+        beam: {value: 2.5, unit: m}
+        deadrise: {value: 18, unit: deg}
+        transom keel point in body frame:
+            x: {value: -3.5, unit: m}
+            y: {value: 0, unit: m}
+            z: {value: 0.7, unit: m}
+        keel inclination: {value: 0, unit: deg}
+        maximum wetted length: {value: 10, unit: m}
+        lift: dynamic
+        speed fade in: [0.6, 1.0]
+        roughness allowance: 0.0004
+        water density: {value: 1025, unit: kg/m^3}
+        kinematic viscosity: {value: 1.18e-6, unit: m^2/s}
+        gravity: {value: 9.81, unit: m/s^2}
+      - model: linear damping
+        damping matrix at the center of gravity projected in the body frame:
+            frame: usv
+            row 1: [0,0,0,0,0,0]
+            row 2: [0,700,0,0,0,0]
+            row 3: [0,0,0,0,0,0]
+            row 4: [0,0,0,8000,0,0]
+            row 5: [0,0,0,0,0,0]
+            row 6: [0,0,0,0,0,0]
+      - model: grpc
+        name: water jet
+        url: localhost:9004
+        inlet diameter: {value: 0.30, unit: m}
+        nozzle diameter: {value: 0.18, unit: m}
+        pump head coefficient: 4.0
+        pump head slope: 2.5
+        pump efficiency: 0.85
+        wake fraction: 0.05
+        inlet loss: 0.2
+        nozzle loss: 0.02
+        maximum shaft speed: {value: 260, unit: rad/s}
+        maximum nozzle angle: {value: 27, unit: deg}
+        intake position in body frame:
+            x: {value: -2.7, unit: m}
+            y: {value: 0, unit: m}
+            z: {value: 0.7, unit: m}
+        nozzle position in body frame:
+            x: {value: -3.5, unit: m}
+            y: {value: 0, unit: m}
+            z: {value: 0.5, unit: m}
+        water density: {value: 1025, unit: kg/m^3}
+setpoints:
+  - t: [0]
+    u_co: {unit: m/s, values: [12]}
+    psi_co: {unit: deg, values: [20]}
+controllers:
+  - type: PID
+    name: speed
+    dt: 0.1
+    setpoint: u_co
+    state weights:
+        u: 1
+    command: water jet(rpm)
+    gains: {Kp: 35, Ki: 5, Kd: 0}
+  - type: PID
+    name: heading
+    dt: 0.1
+    setpoint: psi_co
+    state weights:
+        psi: 1
+    command: water jet(nozzle)
+    gains: {Kp: 0.3, Ki: 0.03, Kd: 0.7}
