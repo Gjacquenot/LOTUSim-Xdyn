@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["capytaine>=3,<4", "numpy"]
+# dependencies = ["capytaine>=3,<4", "matplotlib>=3.8", "numpy"]
 # ///
 """Make a zero-speed seakeeping simulation for xdyn from a hull mesh, with Capytaine.
 
@@ -33,7 +33,8 @@ xdyn_grpc/examples/force/hull_manoeuvring.py, along the keel line read from the 
 
 With --xdyn it also runs the simulations, summarises the motions and writes summary.csv for the
 constant-thrust runs, jet_summary.csv for the water jet's, turn_summary.csv for the turns and
-zigzag_summary.csv for the zig-zags.
+zigzag_summary.csv for the zig-zags, and draws the latter in zigzags.png: heading and nozzle angle
+against time, a panel for each speed and angle.
 --runs picks some of them by name, such as 'jet_20kn_*'. With --check it first runs single regular
 waves and compares xdyn with the frequency-domain solution of the same data, which is how to tell
 that nothing was lost in the conversion for a new hull.
@@ -98,6 +99,8 @@ from pathlib import Path
 
 import capytaine as cpt
 import numpy as np
+from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 
 REPO = Path(__file__).resolve().parents[1]
 BODY = "usv"
@@ -114,6 +117,7 @@ TURN_START = 10.0  # s, when the nozzle of a turning circle or a zig-zag is put 
 ZIGZAG_PORT = 9006  # the first one: each zig-zag has its controller's server
 ZIGZAG_DURATION = 60.0  # s
 HEEL_LIMIT = 30.0  # deg, past which a manoeuvre is flagged
+PLOT_SPAN = 30.0  # s of each zig-zag drawn, enough for two cycles of the slowest
 JET_MAX_SPEED = 260.0  # rad/s
 # From z down, y to starboard to z up, y to port, for forces, moments and motions alike.
 FLIP = np.diag([1.0, -1.0, -1.0, 1.0, -1.0, -1.0])
@@ -1074,20 +1078,37 @@ TURN_COLUMNS = (
 )
 
 
+def heading_and_reversals(out: dict[str, np.ndarray]) -> tuple[int, np.ndarray, np.ndarray]:
+    """Return when a zig-zag starts, the change of heading in deg and when the order reverses."""
+    psi = np.unwrap(out[f"psi({BODY})"])
+    start = np.searchsorted(out["t"], TURN_START)
+    order = out[f"jet_nozzle_demand({BODY})"]
+    reversals = np.nonzero(order[1:] * order[:-1] < 0)[0] + 1
+    return start, np.degrees(psi - psi[start]), reversals
+
+
+def overshoot_peaks(turned: np.ndarray, reversals: np.ndarray) -> list[int]:
+    """Return where the heading goes furthest past each of the first two reversals."""
+    return [
+        lo + int(np.argmax(side * turned[lo:hi]))
+        for lo, hi, side in zip(reversals[:2], reversals[1:3], (1, -1), strict=False)
+    ]
+
+
 def zigzag_figures(
     out: dict[str, np.ndarray], angle: float, length: float, duration: float
 ) -> dict[str, float]:
     valid = manoeuvre_valid(out, duration)
     keep = out["t"] <= valid
-    t, x, y, phi, order = (
-        out[key if key == "t" else f"{key}({BODY})"][keep]
-        for key in ("t", "x", "y", "phi", "jet_nozzle_demand")
-    )
-    psi = np.unwrap(out[f"psi({BODY})"][keep])
-    start = np.searchsorted(t, TURN_START)
-    turned = np.degrees(psi - psi[start])
-    reversals = np.nonzero(order[1:] * order[:-1] < 0)[0] + 1
-    first, second, third = (*reversals[:3], None, None, None)[:3]
+    kept = {key: values[keep] for key, values in out.items()}
+    t, x, y, phi = (kept[key] for key in ("t", f"x({BODY})", f"y({BODY})", f"phi({BODY})"))
+    start, turned, reversals = heading_and_reversals(kept)
+    first, _, third = (*reversals[:3], None, None, None)[:3]
+    overshoots = [
+        side * turned[peak] - angle
+        for side, peak in zip((1, -1), overshoot_peaks(turned, reversals), strict=False)
+    ]
+    overshoot1, overshoot2 = (*overshoots, np.nan, np.nan)[:2]
     path = np.concatenate([[0], np.cumsum(np.hypot(np.diff(x), np.diff(y)))])
     speed = np.hypot(np.gradient(x, t), np.gradient(y, t)) / KNOT
     return {
@@ -1096,8 +1117,8 @@ def zigzag_figures(
         # To the first reversal: how soon the hull answers the steering.
         "check_s": np.nan if first is None else t[first] - TURN_START,
         "check_lengths": np.nan if first is None else (path[first] - path[start]) / length,
-        "overshoot1_deg": np.nan if second is None else turned[first:second].max() - angle,
-        "overshoot2_deg": np.nan if third is None else -turned[second:third].min() - angle,
+        "overshoot1_deg": overshoot1,
+        "overshoot2_deg": overshoot2,
         "period_s": np.nan if third is None else t[third] - t[first],
         "heel_max_deg": np.degrees(np.abs(phi).max()),
         "valid_s": valid,
@@ -1116,6 +1137,87 @@ ZIGZAG_COLUMNS = (
     ("heel_max_deg", "heel max", ".0f"),
     ("valid_s", "valid s", ".0f"),
 )
+
+
+def plot_zigzags(path: Path, runs: list[tuple[float, float, dict, dict]]) -> None:
+    """Draw heading and nozzle angle of each (speed, angle, outputs, figures), a panel each."""
+    blue, orange, ink, grey = "#257de0", "#f47230", "#191919", "#666666"
+    speeds = sorted({knots for knots, _, _, _ in runs})
+    angles = sorted({angle for _, angle, _, _ in runs})
+    figure = Figure(
+        figsize=(max(6 * len(angles), 7.5), 2.8 * len(speeds) + 1), layout="constrained"
+    )
+    axes = figure.subplots(len(speeds), len(angles), sharex=True, sharey=True, squeeze=False)
+    drawn = [np.zeros(1)]
+    for knots, angle, out, figures in runs:
+        row, column = speeds.index(knots), angles.index(angle)
+        ax = axes[row, column]
+        start, turned, reversals = heading_and_reversals(out)
+        since = out["t"] - TURN_START
+        nozzle = out[f"jet_nozzle_angle({BODY})"]
+        shown = (since >= 0) & (since <= PLOT_SPAN) & (out["t"] <= figures["valid_s"])
+        drawn += [turned[shown], nozzle[shown]]
+        for level in (-angle, angle):
+            ax.axhline(level, color=grey, lw=1, dashes=(6, 4), zorder=1.5)
+        ax.plot(since[shown], nozzle[shown], color=orange, lw=2)
+        ax.plot(since[shown], turned[shown], color=blue, lw=2)
+        for side, peak in zip((1, -1), overshoot_peaks(turned, reversals), strict=False):
+            if not shown[peak]:
+                continue
+            at = (since[peak], turned[peak])
+            ax.plot(*at, "o", ms=7, color=blue, mec="white", mew=1.5, zorder=3)
+            ax.annotate(
+                f"{side * turned[peak] - angle:.0f}° over",
+                at,
+                xytext=(7, 4 * side),
+                textcoords="offset points",
+                va="center",
+                fontsize=9,
+                color=ink,
+                bbox={"fc": "white", "ec": "none", "pad": 1, "alpha": 0.85},
+            )
+        ax.set_title(f"{knots:g} knots, {angle:g}/{angle:g}", loc="left", fontweight="bold")
+        notes = []
+        if figures["heel_max_deg"] > HEEL_LIMIT:
+            notes.append(f"heels {figures['heel_max_deg']:.0f}°: outside the model's range")
+        if figures["valid_s"] < min(since[-1], PLOT_SPAN) + TURN_START:
+            notes.append(f"lost after {figures['valid_s'] - TURN_START:.0f} s")
+        if notes:
+            ax.set_title(", ".join(notes), loc="right", fontsize=9, color=ink)
+
+    # The axes are shared, so one limit and one set of ticks serve every panel.
+    reach = 20 * int(np.ceil((np.abs(np.concatenate(drawn)).max() + 2) / 20))
+    axes[0, 0].set_xlim(0, PLOT_SPAN)
+    axes[0, 0].set_ylim(-reach - 5, reach + 5)
+    axes[0, 0].set_yticks(range(-reach, reach + 1, 20))
+    used = {(speeds.index(knots), angles.index(angle)) for knots, angle, _, _ in runs}
+    for index, ax in np.ndenumerate(axes):
+        if index not in used:
+            ax.set_axis_off()
+            continue
+        ax.grid(color="#e6e6e6", lw=0.8)
+        ax.set_axisbelow(True)
+        # Every panel keeps its numbers: the one below or beside may be left out of the runs.
+        ax.tick_params(length=0, colors=grey, labelbottom=True, labelleft=True)
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+    figure.supxlabel("seconds since the first nozzle order", color=grey, fontsize=10)
+    figure.supylabel("degrees, + to starboard", color=grey, fontsize=10)
+    # The title goes with the legend: a suptitle of its own would be drawn over it.
+    figure.legend(
+        handles=[
+            Line2D([], [], color=blue, lw=2, label="Heading change"),
+            Line2D([], [], color=orange, lw=2, label="Nozzle angle"),
+            Line2D([], [], color=grey, lw=1, dashes=(6, 4), label="Heading that reverses it"),
+        ],
+        loc="outside upper left",
+        ncols=3,
+        frameon=False,
+        title="Zig-zags in calm water, simulated",
+        title_fontproperties={"weight": "bold", "size": 12},
+        alignment="left",
+    )
+    figure.savefig(path, dpi=170, facecolor="white")
 
 
 def print_manoeuvres(title: str, rows: list[dict], columns: tuple) -> None:
@@ -1674,6 +1776,16 @@ def main() -> int:
             ZIGZAG_COLUMNS,
         )
         write_csv(args.outdir / "zigzag_summary.csv", rows)
+        by_name = {row["run"]: row for row in rows}
+        plot_zigzags(
+            args.outdir / "zigzags.png",
+            [
+                (knots, zigzags[name], outputs[name], by_name[name])
+                for name, knots, _ in wanted
+                if name in by_name
+            ],
+        )
+        print(f"\nzig-zags drawn in {args.outdir / 'zigzags.png'}")
     print(f"\ntime series in the .csv files of {args.outdir}")
     if failed:
         print(f"FAILED: {', '.join(failed)}")
