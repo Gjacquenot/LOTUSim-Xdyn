@@ -135,6 +135,34 @@ TEST(get_initialized_controllers, sets_the_first_commands_and_schedules_the_call
     ASSERT_EQ(1, scheduler.get_discrete_state_updaters_to_run().size());  // controller callback
 }
 
+TEST(get_initialized_controllers, reads_the_initial_position_and_attitude_at_the_first_call)
+{
+    std::string yaml = test_data::read("tutorials/tutorial_01_falling_ball.yml");
+    const std::string heading = "psi: {value: 0, unit: rad}\n    initial velocity";
+    const size_t at = yaml.find(heading);
+    ASSERT_NE(std::string::npos, at);
+    yaml.replace(at, heading.size(), "psi: {value: 1, unit: rad}\n    initial velocity");
+    Sim sys = get_system(yaml, 0);
+    ssc::solver::Scheduler scheduler(0, 10, 1);
+    sys.set_command_listener(std::map<std::string, double>({{"t", 0}, {"co", 3}}));
+
+    const auto controllers = get_initialized_controllers(
+        0,
+        parse_controller_yaml(
+            "controllers:\n"
+            "  - {type: PID, name: heading, dt: 1, setpoint: co, state weights: {psi: 1},\n"
+            "     command: a(b), gains: {Kp: 1, Ki: 0, Kd: 0}}\n"
+            "  - {type: PID, name: depth, dt: 1, setpoint: co, state weights: {z: 1},\n"
+            "     command: c(d), gains: {Kp: 1, Ki: 0, Kd: 0}}\n"),
+        std::vector<YamlTimeSeries>(),
+        scheduler,
+        sys);
+
+    EXPECT_NEAR(3 - 1, sys.get_input_value("a(b)"), 1e-6);
+    // The ball starts 12 m down.
+    EXPECT_NEAR(3 - 12, sys.get_input_value("c(d)"), 1e-6);
+}
+
 TEST(build_controllers, an_unknown_type_suggests_the_closest_known_one)
 {
     YamlController yaml;

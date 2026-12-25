@@ -124,8 +124,10 @@ void History::shift_oldest_recorded_instant_if_necessary()
 {
     if (get_current_time() - oldest_recorded_instant >= Tmax) {
         oldest_recorded_instant = get_current_time() - Tmax;
-        const double vmin = interpolate_value_in_interval(1, oldest_recorded_instant);
+        // Read before erasing, between the samples around the new start of the window: more than
+        // one sample may have left it, and extrapolating from the first two can blow up.
         const size_t idx = find_braketing_position(oldest_recorded_instant);
+        const double vmin = interpolate_value_in_interval(idx, oldest_recorded_instant);
         L.erase(L.begin(), L.begin() + (long)(idx));
         if (not(within_ulps(L.front().first, oldest_recorded_instant, 32))) {
             L.insert(L.begin(), std::make_pair(oldest_recorded_instant, vmin));

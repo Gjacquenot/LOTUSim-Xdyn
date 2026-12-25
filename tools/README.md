@@ -11,3 +11,4 @@ The scripts every component shares.
 | `gdb.sh`, `gdbinit` | gdb on a `-Ddebug` build, with `catchthrow` to stop on one exception type | `mise run gdb -- run_all_tests` |
 | `build-dir.sh` | the build tree of a target, `build/<triple>` | |
 | `check-release-version.sh` | fails unless a release tag matches `build.zig.zon` | |
+| `capytaine_seakeeping.py` | a hull mesh to an HDB file, with Capytaine, and zero-speed simulations in irregular waves, with and without heading keeping, and planing ones under way, at constant thrust or with a water jet, turning circles and zig-zags included | `uv run --script tools/capytaine_seakeeping.py OUTDIR` |

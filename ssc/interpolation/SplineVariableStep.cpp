@@ -143,18 +143,25 @@ SplineVariableStep::SplineVariableStep(
 
 double SplineVariableStep::get_f() const
 {
-    const Coeff coeff = pimpl->coeffs[(size_t)idx];
-    double x_x0 = x0 - pimpl->xleft[(size_t)idx];
-    if ((x_x0 == 0) and ((size_t)idx == (pimpl->xleft.size() - 1))) {
+    // There is one cubic fewer than there are points: the index of the last point, which is also
+    // that of any query past it, has none of its own and uses the one before.
+    if (pimpl->coeffs.empty() or x0 == pimpl->xleft.back()) {
         return pimpl->y.back();
     }
+    const size_t i = std::min((size_t)idx, pimpl->coeffs.size() - 1);
+    const Coeff coeff = pimpl->coeffs[i];
+    const double x_x0 = x0 - pimpl->xleft[i];
     return x_x0 * (x_x0 * (x_x0 * coeff.d / 3. + coeff.c) / 2. + coeff.b) + coeff.a;
 }
 
 double SplineVariableStep::get_df(const size_t derivative_order) const
 {
-    const Coeff coeff = pimpl->coeffs[(size_t)idx];
-    const double x_x0 = x0 - pimpl->xleft[(size_t)idx];
+    if (pimpl->coeffs.empty()) {
+        return derivative_order == 0 ? get_f() : 0;
+    }
+    const size_t i = std::min((size_t)idx, pimpl->coeffs.size() - 1);
+    const Coeff coeff = pimpl->coeffs[i];
+    const double x_x0 = x0 - pimpl->xleft[i];
     switch (derivative_order) {
         case 0:
             return get_f();
